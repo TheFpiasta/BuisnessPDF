@@ -1,15 +1,14 @@
 package generator
 
 import (
+	"codeberg.org/go-pdf/fpdf"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
-	"github.com/jung-kurt/gofpdf"
 )
 
 // GetPdf returns the full PDF.
 //
 // Usually used at the end of all manipulations.
-func (core *PDFGenerator) GetPdf() *gofpdf.Fpdf {
+func (core *PDFGenerator) GetPdf() *fpdf.Fpdf {
 	return core.pdf
 }
 
@@ -65,7 +64,7 @@ func (core *PDFGenerator) SetFontGapY(fontGapY float64) {
 
 	// --> validate inputs
 	if fontGapY < 0 {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("Text size must be grather or equal then 0.")))
+		core.pdf.SetError(fmt.Errorf("SetFontGapY: fontGapY must not be negative, got %g", fontGapY))
 		return
 	}
 	// <--
@@ -86,7 +85,7 @@ func (core *PDFGenerator) SetFontSize(textSize float64) {
 
 	// --> validate inputs
 	if textSize <= 0 {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("Text size must be grather then 0.")))
+		core.pdf.SetError(fmt.Errorf("SetFontSize: textSize must be greater than 0, got %g", textSize))
 		return
 	}
 	// <--
@@ -109,12 +108,12 @@ func (core *PDFGenerator) SetCursor(x float64, y float64) {
 
 	// --> validate inputs
 	if x < core.data.MarginLeft || x > core.maxSaveX {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("New cursor position x = %f is out of range [%f, %f].", x, core.data.MarginLeft, core.maxSaveX)))
+		core.pdf.SetError(fmt.Errorf("SetCursor: x %.2f is outside the printable area [%.2f, %.2f]", x, core.data.MarginLeft, core.maxSaveX))
 		return
 	}
 
 	if y < core.data.MarginTop || y > core.maxSaveY {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("New cursor position y = %f is out of range [%f, %f].", y, core.data.MarginTop, core.maxSaveY)))
+		core.pdf.SetError(fmt.Errorf("SetCursor: y %.2f is outside the printable area [%.2f, %.2f]", y, core.data.MarginTop, core.maxSaveY))
 		return
 	}
 	// <--
@@ -133,12 +132,12 @@ func (core *PDFGenerator) SetUnsafeCursor(x float64, y float64) {
 	// --> validate inputs
 	pageWidth, pageHeight := core.pdf.GetPageSize()
 	if x < 0 || x > pageWidth {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("New cursor position x = %f is out of range [%f, %f].", x, 0.0, pageWidth)))
+		core.pdf.SetError(fmt.Errorf("SetUnsafeCursor: x %.2f is outside the page [0.00, %.2f]", x, pageWidth))
 		return
 	}
 
 	if y < 0 || y > pageHeight {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("New cursor position y = %f is out of range [%f, %f].", y, 0.0, pageHeight)))
+		core.pdf.SetError(fmt.Errorf("SetUnsafeCursor: y %.2f is outside the page [0.00, %.2f]", y, pageHeight))
 		return
 	}
 	// <--

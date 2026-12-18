@@ -3,14 +3,13 @@ package pdfType
 import (
 	"SimpleInvoice/generator"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
 	"net/url"
 )
 
 func mimeImg(pdfGen *generator.PDFGenerator, strUrl string, posX float64, posY float64, scale float64) {
 	urlStruct, err := url.Parse(strUrl)
 	if err != nil {
-		pdfGen.SetError(errorsWithStack.New(err.Error()))
+		pdfGen.SetError(fmt.Errorf("mimeImg: parse image URL: %w", err))
 		return
 	}
 

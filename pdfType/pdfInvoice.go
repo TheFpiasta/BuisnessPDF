@@ -3,10 +3,9 @@ package pdfType
 import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
-	"encoding/json"
+	"codeberg.org/go-pdf/fpdf"
+	"errors"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
-	"github.com/jung-kurt/gofpdf"
 	"github.com/rs/zerolog"
 	"io"
 	"net/http"
@@ -14,12 +13,11 @@ import (
 )
 
 type Invoice struct {
-	data          invoiceRequestData
-	meta          PdfMeta
-	logger        *zerolog.Logger
-	printErrStack bool
-	pdfGen        *generator.PDFGenerator
-	footerStartY  float64
+	data         invoiceRequestData
+	meta         PdfMeta
+	logger       *zerolog.Logger
+	pdfGen       *generator.PDFGenerator
+	footerStartY float64
 }
 
 type invoiceRequestData struct {
@@ -66,8 +64,7 @@ func NewInvoice(logger *zerolog.Logger) *Invoice {
 				SizeLarge:   din5008a.FontSize10 + 5,
 			},
 		},
-		logger:        logger,
-		printErrStack: logger.GetLevel() <= zerolog.DebugLevel,
+		logger: logger,
 	}
 }
 
@@ -75,42 +72,75 @@ func (i *Invoice) SetDataFromRequest(request *http.Request) (err error) {
 	defer func(Body io.ReadCloser) {
 		err := Body.Close()
 		if err != nil {
-			i.LogError(err)
+			i.LogError(fmt.Errorf("close invoice request body: %w", err))
 		}
 	}(request.Body)
 
-	err = json.NewDecoder(request.Body).Decode(&i.data)
+	err = decodeJSONRequest(request, &i.data)
 	if err != nil {
-		return err
+		return fmt.Errorf("read invoice request: %w", err)
 	}
 
 	err = i.validateData()
 	if err != nil {
 		i.data = invoiceRequestData{}
-		return err
+		return fmt.Errorf("validate invoice request: %w", err)
 	}
 
 	return nil
 }
 
+// maxCustomMetaData is the number of custom info lines that fit into the DIN 5008 info block next to its 3 fixed lines.
+const maxCustomMetaData = 7
+
 func (i *Invoice) validateData() (err error) {
-	//TODO implement
-	return err
+	if err := validateAddress("senderAddress", i.data.SenderAddress); err != nil {
+		return err
+	}
+	if err := validateAddress("receiverAddress", i.data.ReceiverAddress); err != nil {
+		return err
+	}
+
+	meta := i.data.InvoiceMeta
+	if meta.InvoiceNumber == "" {
+		return errors.New("invoiceMeta.invoiceNumber must not be empty")
+	}
+	if meta.InvoiceDate == "" {
+		return errors.New("invoiceMeta.invoiceDate must not be empty")
+	}
+	if len(meta.CustomMetaData) > maxCustomMetaData {
+		return fmt.Errorf("invoiceMeta.customMetaData has %d entries, the DIN 5008 info block fits at most %d", len(meta.CustomMetaData), maxCustomMetaData)
+	}
+	for n, datum := range meta.CustomMetaData {
+		if datum.Name == "" {
+			return fmt.Errorf("invoiceMeta.customMetaData[%d].name must not be empty", n)
+		}
+	}
+
+	items := i.data.InvoiceBody.InvoicedItems
+	if len(items) == 0 {
+		return errors.New("invoiceBody.invoicedItems must contain at least one item")
+	}
+	for n, item := range items {
+		if item.Description == "" {
+			return fmt.Errorf("invoiceBody.invoicedItems[%d].description must not be empty", n)
+		}
+		if item.Quantity <= 0 {
+			return fmt.Errorf("invoiceBody.invoicedItems[%d].quantity must be greater than 0, got %g", n, item.Quantity)
+		}
+		if item.TaxRate < 0 || item.TaxRate > 100 {
+			return fmt.Errorf("invoiceBody.invoicedItems[%d].taxRate must be between 0 and 100, got %d", n, item.TaxRate)
+		}
+	}
+
+	return nil
 }
 
 func (i *Invoice) LogError(err error) {
-	var errStr string
-
-	if _, ok := err.(*errorsWithStack.Error); ok && i.printErrStack {
-		errStr = err.(*errorsWithStack.Error).ErrorStack()
-	} else {
-		errStr = err.Error()
-	}
-
-	i.logger.Error().Msgf(errStr)
+	i.logger.Error().Msg(err.Error())
 }
 
-func (i *Invoice) GeneratePDF() (*gofpdf.Fpdf, error) {
+func (i *Invoice) GeneratePDF() (*fpdf.Fpdf, error) {
 	i.logger.Debug().Msg("generate invoice")
 
 	pdfGen, err := generator.NewPDFGenerator(
@@ -137,7 +167,7 @@ func (i *Invoice) GeneratePDF() (*gofpdf.Fpdf, error) {
 	)
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generate invoice PDF: %w", err)
 	}
 
 	i.pdfGen = pdfGen
@@ -145,7 +175,11 @@ func (i *Invoice) GeneratePDF() (*gofpdf.Fpdf, error) {
 
 	i.doGeneratePdf()
 
-	return pdfGen.GetPdf(), pdfGen.GetError()
+	if err := pdfGen.GetError(); err != nil {
+		return nil, fmt.Errorf("generate invoice PDF: %w", err)
+	}
+
+	return pdfGen.GetPdf(), nil
 }
 
 func (i *Invoice) doGeneratePdf() {
@@ -153,7 +187,6 @@ func (i *Invoice) doGeneratePdf() {
 	infoData = append(infoData, din5008a.InfoData{Name: "Kundennummer:", Value: i.data.InvoiceMeta.CustomerNumber})
 	infoData = append(infoData, din5008a.InfoData{Name: "Rechnungsnummer:", Value: i.data.InvoiceMeta.InvoiceNumber})
 	infoData = append(infoData, din5008a.InfoData{Name: "Datum:", Value: i.data.InvoiceMeta.InvoiceDate})
-	//TODO check length and throw error, if over din norm
 	for _, datum := range i.data.InvoiceMeta.CustomMetaData {
 		infoData = append(infoData, din5008a.InfoData{Name: datum.Name, Value: datum.Value})
 	}
@@ -182,7 +215,7 @@ func (i *Invoice) printHeadlineAndOpeningText() {
 }
 
 func (i *Invoice) printInvoiceTable() {
-	var invoicedItems = [][]string{{}}
+	var invoicedItems [][]string
 
 	type taxSumType struct {
 		taxName string

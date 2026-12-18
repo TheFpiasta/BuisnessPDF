@@ -3,21 +3,18 @@ package pdfType
 import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
-	"encoding/json"
+	"codeberg.org/go-pdf/fpdf"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
-	"github.com/jung-kurt/gofpdf"
 	"github.com/rs/zerolog"
 	"io"
 	"net/http"
 )
 
 type TableAttachment struct {
-	data          tableAttachmentRequestData
-	logger        *zerolog.Logger
-	printErrStack bool
-	pdfGen        *generator.PDFGenerator
-	footerStartY  float64
+	data         tableAttachmentRequestData
+	logger       *zerolog.Logger
+	pdfGen       *generator.PDFGenerator
+	footerStartY float64
 }
 
 type tableAttachmentRequestData struct {
@@ -31,11 +28,10 @@ type tableAttachmentRequestData struct {
 
 func NewTableAttachment(logger *zerolog.Logger) *TableAttachment {
 	return &TableAttachment{
-		data:          tableAttachmentRequestData{},
-		logger:        logger,
-		printErrStack: logger.GetLevel() <= zerolog.DebugLevel,
-		pdfGen:        nil,
-		footerStartY:  din5008a.Height - 5,
+		data:         tableAttachmentRequestData{},
+		logger:       logger,
+		pdfGen:       nil,
+		footerStartY: din5008a.Height - 5,
 	}
 }
 
@@ -43,25 +39,25 @@ func (t *TableAttachment) SetDataFromRequest(request *http.Request) (err error) 
 	defer func(Body io.ReadCloser) {
 		err := Body.Close()
 		if err != nil {
-			t.LogError(err)
+			t.LogError(fmt.Errorf("close table attachment request body: %w", err))
 		}
 	}(request.Body)
 
-	err = json.NewDecoder(request.Body).Decode(&t.data)
+	err = decodeJSONRequest(request, &t.data)
 	if err != nil {
-		return err
+		return fmt.Errorf("read table attachment request: %w", err)
 	}
 
 	err = t.validateData()
 	if err != nil {
 		t.data = tableAttachmentRequestData{}
-		return err
+		return fmt.Errorf("validate table attachment request: %w", err)
 	}
 
 	return nil
 }
 
-func (t *TableAttachment) GeneratePDF() (*gofpdf.Fpdf, error) {
+func (t *TableAttachment) GeneratePDF() (*fpdf.Fpdf, error) {
 
 	t.logger.Debug().Msg("generate table attachment")
 
@@ -93,7 +89,7 @@ func (t *TableAttachment) GeneratePDF() (*gofpdf.Fpdf, error) {
 	)
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generate table attachment PDF: %w", err)
 	}
 
 	t.pdfGen = pdfGen
@@ -101,19 +97,15 @@ func (t *TableAttachment) GeneratePDF() (*gofpdf.Fpdf, error) {
 
 	t.doGenerate()
 
-	return t.pdfGen.GetPdf(), t.pdfGen.GetError()
+	if err := t.pdfGen.GetError(); err != nil {
+		return nil, fmt.Errorf("generate table attachment PDF: %w", err)
+	}
+
+	return t.pdfGen.GetPdf(), nil
 }
 
 func (t *TableAttachment) LogError(err error) {
-	var errStr string
-
-	if _, ok := err.(*errorsWithStack.Error); ok && t.printErrStack {
-		errStr = err.(*errorsWithStack.Error).ErrorStack()
-	} else {
-		errStr = err.Error()
-	}
-
-	t.logger.Error().Msgf(errStr)
+	t.logger.Error().Msg(err.Error())
 }
 
 func (t *TableAttachment) validateData() (err error) {
@@ -161,7 +153,7 @@ func (t *TableAttachment) printHeadline() {
 	t.pdfGen.SetFontSize(din5008a.FontSize10 + 5)
 	x, y := t.pdfGen.GetCursor()
 
-	//todo is this DIN conform or how to design the second page???
+	// the headline starts below the 27 mm letterhead field, at 32 mm like the information block in the DIN 5008 Form A template
 	y = din5008a.HeaderStopY + 5
 	t.pdfGen.SetCursor(x, y)
 	t.pdfGen.PrintLnPdfText(t.data.Headline, "b", "L")

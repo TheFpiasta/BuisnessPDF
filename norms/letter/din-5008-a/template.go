@@ -3,9 +3,9 @@ package din5008a
 import (
 	"SimpleInvoice/generator"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
-	"github.com/rs/zerolog"
 	"net/url"
+
+	"github.com/rs/zerolog"
 )
 
 type InfoData struct {
@@ -22,7 +22,7 @@ func FullAddressesAndInfoPart(pdfGen *generator.PDFGenerator, senderInfo FullAdr
 func MimeImageHeader(pdfGen *generator.PDFGenerator, strUrl string) {
 	urlStruct, err := url.Parse(strUrl)
 	if err != nil {
-		pdfGen.SetError(errorsWithStack.New(err.Error()))
+		pdfGen.SetError(fmt.Errorf("MimeImageHeader: parse logo URL: %w", err))
 		return
 	}
 	const marginRight = Width - MetaInfoStopX
@@ -63,15 +63,22 @@ func MetaInfo(pdfGen *generator.PDFGenerator, data []InfoData) {
 		}
 	}
 
-	//todo check max width
-	//todo check max length
+	const gapNameValue = 2
+	if width := maxNameLength + gapNameValue + maxValueLength; width > MetaInfoStopX-MetaInfoStartX {
+		pdfGen.SetError(fmt.Errorf("MetaInfo: info block is %.2f mm wide (longest name %.2f mm, longest value %.2f mm), DIN 5008 allows %.2f mm", width, maxNameLength, maxValueLength, MetaInfoStopX-MetaInfoStartX))
+		return
+	}
 
 	pdfGen.SetCursor(MetaInfoStartX, MetaInfoStartY)
 	for _, datum := range data {
 		pdfGen.PrintLnPdfText(datum.Name, "", "L")
 	}
 
-	const gapNameValue = 2
+	if _, y := pdfGen.GetCursor(); y-FontGab10 > MetaInfoStopY {
+		pdfGen.SetError(fmt.Errorf("MetaInfo: %d info lines end at y %.2f mm, DIN 5008 allows the info block down to y %.2f mm", len(data), y-FontGab10, float64(MetaInfoStopY)))
+		return
+	}
+
 	pdfGen.SetCursor(MetaInfoStartX+maxNameLength+gapNameValue, MetaInfoStartY)
 
 	for _, datum := range data {
@@ -178,7 +185,7 @@ func Footer(content func(maxFooterHeight float64) (footerStartY float64), pdfGen
 
 	footerStartY = content(startAtY)
 	if footerStartY <= BodyStartY || footerStartY > Height {
-		return -1, errorsWithStack.New(fmt.Sprintf("footerStartY %.4f out of range [%.4f, %.4f)", footerStartY, BodyStartY, Width))
+		return -1, fmt.Errorf("Footer: footer content starts at y %.2f, outside the allowed range (%.2f, %.2f]", footerStartY, BodyStartY, Height)
 	}
 
 	pdfGen.DrawLine(BodyStartX, footerStartY-1, BodyStopX, footerStartY-1)

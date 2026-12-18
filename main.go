@@ -2,8 +2,8 @@ package main
 
 import (
 	"SimpleInvoice/pdfType"
+	"errors"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
 	"github.com/rs/zerolog"
 	"log"
 	"net/http"
@@ -59,21 +59,27 @@ func main() {
 func executeHandler(handler pdfType.PdfType, w http.ResponseWriter, r *http.Request) {
 	err := handler.SetDataFromRequest(r)
 	if err != nil {
-		logError(err)
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		logError(fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, err))
+
+		status := http.StatusBadRequest
+		var requestError *pdfType.RequestError
+		if errors.As(err, &requestError) {
+			status = requestError.Status
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 
 	pdf, err := handler.GeneratePDF()
 	if err != nil {
-		logError(err)
+		logError(fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, err))
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	err = pdf.Output(w)
 	if err != nil {
-		logError(err)
+		logError(fmt.Errorf("%s %s: write PDF response: %w", r.Method, r.URL.Path, err))
 	}
 }
 
@@ -90,10 +96,10 @@ func openBrowser(url string) {
 	case "darwin":
 		err = exec.Command("open", url).Start()
 	default:
-		err = fmt.Errorf("unsupported platform")
+		err = fmt.Errorf("unsupported platform %s", runtime.GOOS)
 	}
 	if err != nil {
-		log.Fatal(err)
+		log.Fatal(fmt.Errorf("open browser on %s: %w", url, err))
 	}
 }
 
@@ -126,13 +132,13 @@ func initLogger(loggingLevel int, logDir string) (err error) {
 		mainLogFile, err := os.OpenFile(logName, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 
 		if err != nil {
-			return err
+			return fmt.Errorf("init logger: %w", err)
 		}
 
 		logger = zerolog.New(mainLogFile).Level(logLevel).With().Timestamp().Logger()
 		err = os.MkdirAll(logDir, os.ModePerm)
 		if err != nil {
-			return err
+			return fmt.Errorf("init logger: %w", err)
 		}
 	}
 
@@ -140,14 +146,5 @@ func initLogger(loggingLevel int, logDir string) (err error) {
 }
 
 func logError(err error) {
-	var errStr string
-	const printErrStack = true
-
-	if _, ok := err.(*errorsWithStack.Error); ok && printErrStack {
-		errStr = err.(*errorsWithStack.Error).ErrorStack()
-	} else {
-		errStr = err.Error()
-	}
-
-	logger.Error().Msgf(errStr)
+	logger.Error().Msg(err.Error())
 }

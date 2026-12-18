@@ -33,7 +33,7 @@
         "phone": "",
         "email": "",
         "web": "",
-        "logoSvg": "",
+        "mimeLogoUrl": "",
         "iban": "",
         "bic": "",
         "taxNumber": "",
@@ -58,28 +58,22 @@
         "ustNotice": "",
         "invoicedItems": [
             {
-                "positionNumber": 0,
+                "positionNumber": "",
                 "quantity": 1.0,
                 "unit": "",
                 "description": "",
-                "singlePrice": 1.0,
-                "overallPriceNet": 1.0,
-                "overallPriceGross": 1.0,
-                "overallTaxes": 1.0,
-                "taxesPercentage": 1.0,
-                "currency": ""
+                "singlePrice": 0,
+                "currency": "",
+                "taxRate": 0
             },
             {
-                "positionNumber": 1,
+                "positionNumber": "",
                 "quantity": 1.0,
                 "unit": "",
                 "description": "",
-                "singlePrice": 1.0,
-                "overallPriceNet": 1.0,
-                "overallPriceGross": 1.0,
-                "overallTaxes": 1.0,
-                "taxesPercentage": 1.0,
-                "currency": ""
+                "singlePrice": 0,
+                "currency": "",
+                "taxRate": 0
             }
         ]
     }

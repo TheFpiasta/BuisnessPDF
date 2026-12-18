@@ -1,9 +1,8 @@
 package generator
 
 import (
+	"codeberg.org/go-pdf/fpdf"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
-	"github.com/jung-kurt/gofpdf"
 	"github.com/rs/zerolog"
 	"math"
 	"net/http"
@@ -22,36 +21,36 @@ import (
 func NewPDFGenerator(data MetaData, strictErrorHandling bool, logger *zerolog.Logger, headerFunction func(), footerFunction func(isLastPage bool)) (gen *PDFGenerator, err error) {
 	// --> validate inputs
 	if data.FontGapY < 0 {
-		return nil, errorsWithStack.New(fmt.Sprintf("A negative FontGapY (%f) is not allowed.", data.FontGapY))
+		return nil, fmt.Errorf("NewPDFGenerator: FontGapY must not be negative, got %g", data.FontGapY)
 	}
 	if data.FontSize <= 0 {
-		return nil, errorsWithStack.New(fmt.Sprintf("Text size must be grather or equal then 0."))
+		return nil, fmt.Errorf("NewPDFGenerator: FontSize must be greater than 0, got %g", data.FontSize)
 	}
 
 	validUnits := map[string]bool{"pt": true, "mm": true, "cm": true, "in": true}
 	if !validUnits[data.Unit] {
-		return nil, errorsWithStack.New(fmt.Sprintf("The Unit must be pt, mm, cm or in."))
+		return nil, fmt.Errorf("NewPDFGenerator: Unit must be pt, mm, cm or in, got %q", data.Unit)
 	}
 
 	if data.MarginLeft < 0 {
-		return nil, errorsWithStack.New(fmt.Sprintf("A negative MarginLeft (%f) is not allowed.", data.MarginLeft))
+		return nil, fmt.Errorf("NewPDFGenerator: MarginLeft must not be negative, got %g", data.MarginLeft)
 	}
 
 	if data.MarginTop < 0 {
-		return nil, errorsWithStack.New(fmt.Sprintf("A negative MarginTop (%f) is not allowed.", data.MarginTop))
+		return nil, fmt.Errorf("NewPDFGenerator: MarginTop must not be negative, got %g", data.MarginTop)
 	}
 
 	if data.MarginRight < 0 {
-		return nil, errorsWithStack.New(fmt.Sprintf("A negative MarginRight (%f) is not allowed.", data.MarginRight))
+		return nil, fmt.Errorf("NewPDFGenerator: MarginRight must not be negative, got %g", data.MarginRight)
 	}
 
 	if data.MarginBottom < 0 {
-		return nil, errorsWithStack.New(fmt.Sprintf("A negative MarginBottom (%f) is not allowed.", data.MarginBottom))
+		return nil, fmt.Errorf("NewPDFGenerator: MarginBottom must not be negative, got %g", data.MarginBottom)
 	}
 	// <--
 
 	// create new PDF
-	pdf := gofpdf.New("P", data.Unit, "A4", "")
+	pdf := fpdf.New("P", data.Unit, "A4", "")
 	if data.FontName == "OpenSans" {
 		pdf.AddUTF8Font("OpenSans", "", "fonts/OpenSans-Regular.ttf")
 		pdf.AddUTF8Font("OpenSans", "l", "fonts/OpenSans-Light.ttf")
@@ -77,7 +76,7 @@ func NewPDFGenerator(data MetaData, strictErrorHandling bool, logger *zerolog.Lo
 	pdf.SetHomeXY()
 
 	if pdf.Err() {
-		return nil, pdf.Error()
+		return nil, fmt.Errorf("NewPDFGenerator: set up PDF with font %q: %w", data.FontName, pdf.Error())
 	}
 
 	// create new PDFGenerator instance
@@ -119,17 +118,18 @@ func (core *PDFGenerator) PrintPdfText(text string, styleStr string, alignStr st
 	// --> validate inputs
 	valideAlignStrs := map[string]bool{"L": true, "R": true, "C": true}
 	if !valideAlignStrs[alignStr] {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("\"%s\" is not a valid alignStr of \"L\", \"R\" or \"C\".", alignStr)))
+		core.pdf.SetError(fmt.Errorf("PrintPdfText: alignStr must be \"L\", \"R\" or \"C\", got %q (text %q)", alignStr, text))
 		return
 	}
 
 	if len(text) == 0 {
 		core.logger.Warn().Msg("No text to print, return now. Please use NewLine() to print a new line.")
-		//core.pdf.SetError(errorsWithStack.New("No text to print, return now."))
 		return
 	}
 
-	// TODO adjust style string ("B" (bold), "I" (italic), "U" (underscore), "S" (strike-out) or any combination. The default value (specified with an empty string) is regular.)
+	if !core.checkStyle("PrintPdfText", styleStr, text) {
+		return
+	}
 	// <--
 
 	core.pdf.SetFont(core.data.FontName, styleStr, core.GetFontSize())
@@ -147,9 +147,47 @@ func (core *PDFGenerator) PrintPdfText(text string, styleStr string, alignStr st
 		x := core.pdf.GetX()
 		core.pdf.SetX(x - stringWidth/2)
 		core.pdf.Cell(stringWidth, lineHeight, text)
-		//default:
-		//	core.pdf.SetError(errorsWithStack.New("can't interpret the given text align code"))
 	}
+}
+
+// checkStyle sets an error naming the calling function and returns false when styleStr is no style of the generator's font.
+// OpenSans has the styles "", "l", "i", "b" and "m", the built-in fonts "", "b", "i" and "bi";
+// each can be combined with "u" (underline) and "s" (strike-out), in lower or upper case.
+func (core *PDFGenerator) checkStyle(function string, styleStr string, text string) bool {
+	variant := strings.NewReplacer("u", "", "s", "").Replace(strings.ToLower(styleStr))
+	validVariants, allowed := map[string]bool{"": true, "b": true, "i": true, "bi": true, "ib": true}, `"", "b", "i", "bi"`
+	if core.data.FontName == "OpenSans" {
+		validVariants, allowed = map[string]bool{"": true, "l": true, "i": true, "b": true, "m": true}, `"", "l", "i", "b", "m"`
+	}
+
+	if validVariants[variant] {
+		return true
+	}
+
+	core.pdf.SetError(fmt.Errorf("%s: styleStr %q is no style of font %q, allowed are %s, each optionally with u (underline) and s (strike-out) (text %q)", function, styleStr, core.data.FontName, allowed, text))
+	return false
+}
+
+// isCellAlign reports whether alignStr is an alignment the PDF library's CellFormat understands:
+// "J" (justified), or at most one of L, C, R (horizontal) combined with at most one of T, M, B, A (vertical).
+func isCellAlign(alignStr string) bool {
+	if alignStr == "J" {
+		return true
+	}
+
+	horizontal, vertical := 0, 0
+	for _, letter := range alignStr {
+		switch {
+		case strings.ContainsRune("LCR", letter):
+			horizontal++
+		case strings.ContainsRune("TMBA", letter):
+			vertical++
+		default:
+			return false
+		}
+	}
+
+	return horizontal <= 1 && vertical <= 1
 }
 
 // PrintLnPdfText prints from the current cursor position a simple text cell in the PDF
@@ -179,17 +217,18 @@ func (core *PDFGenerator) PrintLnPdfText(text string, styleStr string, alignStr 
 	// --> validate inputs
 	valideAlignStrs := map[string]bool{"L": true, "R": true, "C": true}
 	if !valideAlignStrs[alignStr] {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("\"%s\" is not a valid alignStr of \"L\", \"R\" or \"C\".", alignStr)))
+		core.pdf.SetError(fmt.Errorf("PrintLnPdfText: alignStr must be \"L\", \"R\" or \"C\", got %q (text %q)", alignStr, text))
 		return
 	}
 
 	if len(text) == 0 {
 		core.logger.Warn().Msg("No text to print, return now. Please use NewLine() to print a new line.")
-		//core.pdf.SetError(errorsWithStack.New("No text to print, return now. Please use NewLine() to print a new line."))
 		return
 	}
 
-	// TODO adjust style string ("B" (bold), "I" (italic), "U" (underscore), "S" (strike-out) or any combination. The default value (specified with an empty string) is regular.)
+	if !core.checkStyle("PrintLnPdfText", styleStr, text) {
+		return
+	}
 	// <--
 
 	lines := core.extractLinesFromText(text)
@@ -212,7 +251,7 @@ func (core *PDFGenerator) NewLine(oldX float64) {
 
 	// --> validate inputs
 	if oldX < 0 {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("A negative oldX is not allowed.")))
+		core.pdf.SetError(fmt.Errorf("NewLine: oldX must not be negative, got %g", oldX))
 		return
 	}
 	// <--
@@ -231,7 +270,7 @@ func (core *PDFGenerator) PreviousLine(oldX float64) {
 
 	// --> validate inputs
 	if oldX < 0 {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("A negative oldX is not allowed.")))
+		core.pdf.SetError(fmt.Errorf("PreviousLine: oldX must not be negative, got %g", oldX))
 		return
 	}
 	// <--
@@ -302,25 +341,28 @@ func (core *PDFGenerator) PrintPdfTextFormatted(text string, styleStr string, al
 	}
 
 	// --> validate inputs
-
-	//TODO refactor this
-	//valideAlignStrs := map[string]bool{"L": true, "R": true, "C": true}
-	//if !valideAlignStrs[alignStr] {
-	//	core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("\"%s\" is not a valid alignStr of \"L\", \"R\" or \"C\".", alignStr)))
-	//	return
-	//}
+	if !isCellAlign(alignStr) {
+		core.pdf.SetError(fmt.Errorf("PrintPdfTextFormatted: alignStr must be \"J\" or combine at most one of L, C, R with at most one of T, M, B, A, got %q (text %q)", alignStr, text))
+		return
+	}
 
 	if cellHeight <= 0 {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("A negative or zero cellHeight is not allowed.")))
+		core.pdf.SetError(fmt.Errorf("PrintPdfTextFormatted: cellHeight must be greater than 0, got %g (text %q)", cellHeight, text))
 		return
 	}
 	if cellWidth <= 0 {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("A negative or zero cellHeight is not allowed.")))
+		core.pdf.SetError(fmt.Errorf("PrintPdfTextFormatted: cellWidth must be greater than 0, got %g (text %q)", cellWidth, text))
 		return
 	}
 
-	// TODO adjust style string ("B" (bold), "I" (italic), "U" (underscore), "S" (strike-out) or any combination. The default value (specified with an empty string) is regular.)
-	// TODO valide borderStr?
+	if !core.checkStyle("PrintPdfTextFormatted", styleStr, text) {
+		return
+	}
+
+	if borderStr != "1" && strings.Trim(strings.ToUpper(borderStr), "LTRB") != "" {
+		core.pdf.SetError(fmt.Errorf("PrintPdfTextFormatted: borderStr must be empty, \"1\" or a combination of L, T, R and B, got %q (text %q)", borderStr, text))
+		return
+	}
 	// <--
 
 	core.pdf.SetFont(core.data.FontName, styleStr, core.GetFontSize())
@@ -348,22 +390,22 @@ func (core *PDFGenerator) DrawLine(x1 float64, y1 float64, x2 float64, y2 float6
 	pageWidth, pageLength := core.pdf.GetPageSize()
 
 	if x1 < 0 || x1 > pageWidth {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("x1 (%f) is out of range [%f, %f].", x1, 0.0, pageWidth)))
+		core.pdf.SetError(fmt.Errorf("DrawLine: x1 %.2f is outside the page [0.00, %.2f]", x1, pageWidth))
 		return
 	}
 
 	if x2 < 0 || x2 > pageWidth {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("x2 (%f) is out of range [%f, %f].", x2, 0.0, pageWidth)))
+		core.pdf.SetError(fmt.Errorf("DrawLine: x2 %.2f is outside the page [0.00, %.2f]", x2, pageWidth))
 		return
 	}
 
 	if y1 < 0 || y1 > pageLength {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("y1 (%f) is out of range [%f, %f].", y1, 0.0, pageLength)))
+		core.pdf.SetError(fmt.Errorf("DrawLine: y1 %.2f is outside the page [0.00, %.2f]", y1, pageLength))
 		return
 	}
 
 	if y2 < 0 || y2 > pageLength {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("y2 (%f) is out of range [%f, %f].", y2, 0.0, pageLength)))
+		core.pdf.SetError(fmt.Errorf("DrawLine: y2 %.2f is outside the page [0.00, %.2f]", y2, pageLength))
 		return
 	}
 	// <--
@@ -388,13 +430,15 @@ func (core *PDFGenerator) RegisterMimeImageToPdf(cdnUrl *url.URL) (imageNameStr 
 
 	rsp, err := http.Get(cdnUrl.String())
 	if err != nil {
-		core.pdf.SetError(errorsWithStack.New(err))
+		core.pdf.SetError(fmt.Errorf("RegisterMimeImageToPdf: download image: %w", err))
 		return
 	}
 
 	imageNameStr = cdnUrl.String()
 
-	imageType := core.pdf.ImageTypeFromMime(rsp.Header["Content-Type"][0])
+	contentType := rsp.Header["Content-Type"][0]
+	// not the PDF library's ImageTypeFromMime: it sets its own error first, which would hide the error below naming the image
+	imageType := map[string]string{"image/png": "png", "image/jpg": "jpg", "image/jpeg": "jpg", "image/gif": "gif"}[contentType]
 
 	switch imageType {
 	case "jpg":
@@ -402,7 +446,7 @@ func (core *PDFGenerator) RegisterMimeImageToPdf(cdnUrl *url.URL) (imageNameStr 
 	case "gif":
 		break
 	default:
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("Image type is not supported.")))
+		core.pdf.SetError(fmt.Errorf("RegisterMimeImageToPdf: image %s has unsupported Content-Type %q, supported are image/jpeg, image/png and image/gif", imageNameStr, contentType))
 		return ""
 	}
 
@@ -434,12 +478,12 @@ func (core *PDFGenerator) PlaceRegisteredImageOnPage(imageNameStr string, alignS
 
 	// --> validate inputs
 	if scale == 0 {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("Image scale of 0 is not valide.")))
+		core.pdf.SetError(fmt.Errorf("PlaceRegisteredImageOnPage: scale must not be 0 (image %s)", imageNameStr))
 		return
 	}
 
 	if t := core.registeredImageTypes[imageNameStr]; t == "" {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("The image is not registerd.")))
+		core.pdf.SetError(fmt.Errorf("PlaceRegisteredImageOnPage: image %s is not registered", imageNameStr))
 		return
 	}
 	// <--
@@ -457,7 +501,7 @@ func (core *PDFGenerator) PlaceRegisteredImageOnPage(imageNameStr string, alignS
 	case "C":
 		posX = posX - (imgWd / 2.)
 	default:
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("The image scale must be grater then 0.")))
+		core.pdf.SetError(fmt.Errorf("PlaceRegisteredImageOnPage: alignStr must be \"L\", \"R\" or \"C\", got %q (image %s)", alignStr, imageNameStr))
 		return
 	}
 
@@ -480,11 +524,14 @@ func (core *PDFGenerator) PrintTableHeader(cells []string, columnWidth []float64
 
 	// --> validate inputs
 	if len(cells) != len(columnWidth) {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("The length of cells and columnWidth must be equial.")))
+		core.pdf.SetError(fmt.Errorf("PrintTableHeader: cells has %d entries, but columnWidth has %d", len(cells), len(columnWidth)))
 		return
 	}
 
-	// TODO check all columnWidths
+	if len(columnAlignStrings) != len(columnWidth) {
+		core.pdf.SetError(fmt.Errorf("PrintTableHeader: columnAlignStrings has %d entries, but columnWidth has %d", len(columnAlignStrings), len(columnWidth)))
+		return
+	}
 	// <--
 
 	referenceX := core.pdf.GetX()
@@ -520,12 +567,16 @@ func (core *PDFGenerator) PrintTableBody(cells [][]string, columnWidths []float6
 
 	// --> validate inputs
 	if len(columnWidths) != len(columnAlignStrings) {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("The length of columnWidths and columnAlignStrings must be equial.")))
+		core.pdf.SetError(fmt.Errorf("PrintTableBody: columnWidths has %d entries, but columnAlignStrings has %d", len(columnWidths), len(columnAlignStrings)))
 		return
 	}
 
-	// TODO check all cells, that the length is equal to len(columnWidths) or len (columnAlignStrings)
-
+	for i, row := range cells {
+		if len(row) != len(columnWidths) {
+			core.pdf.SetError(fmt.Errorf("PrintTableBody: row %d has %d cells, but the table has %d columns", i, len(row), len(columnWidths)))
+			return
+		}
+	}
 	// <--
 
 	referenceX := core.pdf.GetX()
@@ -572,7 +623,6 @@ func (core *PDFGenerator) PrintTableBody(cells [][]string, columnWidths []float6
 //
 // referenceX defines the left row position to set the cursor at the end to a new line.
 func (core *PDFGenerator) printTableBodyRow(extractedLines [][]string, currentLine int, maxItems int, alignStrings []string, newlineHeight float64, columnWidth []float64, referenceX float64) {
-	// TODO input validation
 	for j, cell := range extractedLines {
 		var text = ""
 		var borderStr = ""
@@ -609,12 +659,16 @@ func (core *PDFGenerator) printTableBodyRow(extractedLines [][]string, currentLi
 func (core *PDFGenerator) PrintTableFooter(cells [][]string, columnWidths []float64, columnAlignStrings []string) {
 	// --> validate inputs
 	if len(columnWidths) != len(columnAlignStrings) {
-		core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("The length of columnWidths and columnAlignStrings must be equial.")))
+		core.pdf.SetError(fmt.Errorf("PrintTableFooter: columnWidths has %d entries, but columnAlignStrings has %d", len(columnWidths), len(columnAlignStrings)))
 		return
 	}
 
-	// TODO check all cells, that the length is equal to len(columnWidths) or len (columnAlignStrings)
-
+	for i, row := range cells {
+		if len(row) != len(columnWidths) {
+			core.pdf.SetError(fmt.Errorf("PrintTableFooter: row %d has %d cells, but the table has %d columns", i, len(row), len(columnWidths)))
+			return
+		}
+	}
 	// <--
 	if core.strictErrorHandling == true && core.pdf.Err() {
 		return
