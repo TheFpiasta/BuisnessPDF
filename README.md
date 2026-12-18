@@ -15,10 +15,11 @@ To run the Invoice PDF Creator API, follow these steps:
 Once the application is running, you can send a POST request a JSON body containing the necessary invoice details.
 The following pdf types are implemented:
 
-| API endpoint   | Description                 | JSON body                                                                                             |
-|----------------|-----------------------------|-------------------------------------------------------------------------------------------------------|
-| /invoice       | to generate a invoice       | [template](pdfType/pdfInvoiceTemplate.json) <br/> [example](pdfType/pdfInvoiceExample.json)           |
-| /delivery-node | to generate a delivery node | [template](pdfType/pdfDeliveryNoteTemplate.json) <br/> [example](pdfType/pdfDeliveryNoteExample.json) |
+| API endpoint      | Description                    | JSON body                                                                                               |
+|-------------------|--------------------------------|---------------------------------------------------------------------------------------------------------|
+| /invoice          | to generate a invoice          | [template](pdfType/pdfInvoiceTemplate.json) <br/> [example](pdfType/pdfInvoiceExample.json)             |
+| /delivery-node    | to generate a delivery node    | [template](pdfType/pdfDeliveryNoteTemplate.json) <br/> [example](pdfType/pdfDeliveryNoteExample.json)   |
+| /attachment/table | to generate a table attachment | [template](pdfType/tableAttachmentTemplate.json) <br/> [example](pdfType/tableAttachmentExample.json)   |
 
 The API will return a PDF if no error occurred, or the error message in json format.
 

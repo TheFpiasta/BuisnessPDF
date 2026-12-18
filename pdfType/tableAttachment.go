@@ -4,7 +4,7 @@ import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"encoding/json"
-	"errors"
+	"fmt"
 	errorsWithStack "github.com/go-errors/errors"
 	"github.com/jung-kurt/gofpdf"
 	"github.com/rs/zerolog"
@@ -65,6 +65,10 @@ func (t *TableAttachment) GeneratePDF() (*gofpdf.Fpdf, error) {
 
 	t.logger.Debug().Msg("generate table attachment")
 
+	// the table ends MarginPageNumberY above the page number line printed by din5008a.PageNumberingCustom
+	const pageNumberLineHeight = din5008a.FontSize10 * 25.4 / 72 // font size in pt to mm
+	pageNumberTopY := t.footerStartY - din5008a.MarginPageNumberY - pageNumberLineHeight
+
 	pdfGen, err := generator.NewPDFGenerator(
 		generator.MetaData{
 			FontName:         "OpenSans",
@@ -73,7 +77,7 @@ func (t *TableAttachment) GeneratePDF() (*gofpdf.Fpdf, error) {
 			MarginLeft:       din5008a.BodyStartX,
 			MarginTop:        din5008a.AddressSenderTextStartY,
 			MarginRight:      din5008a.Width - din5008a.BodyStopX,
-			MarginBottom:     0,
+			MarginBottom:     din5008a.Height - pageNumberTopY + din5008a.MarginPageNumberY,
 			Unit:             "mm",
 			DefaultLineWidth: 0.4,
 			DefaultLineColor: generator.Color{R: 162, G: 162, B: 162},
@@ -113,8 +117,31 @@ func (t *TableAttachment) LogError(err error) {
 }
 
 func (t *TableAttachment) validateData() (err error) {
-	//TODO implement me
-	return err
+	columnCount := len(t.data.ColumnPercentages)
+
+	// small inaccuracy is allowed, e.g. 3 x 33.33
+	var pFull float64
+	for i, percentage := range t.data.ColumnPercentages {
+		if percentage <= 0 {
+			return fmt.Errorf("columnPercentages[%d] must be greater than 0, got %g", i, percentage)
+		}
+		pFull += percentage
+	}
+	if pFull < 99.9 || pFull > 100.1 {
+		return fmt.Errorf("sum of columnPercentages must be 100, got %g", pFull)
+	}
+
+	if len(t.data.TableHeader) != columnCount {
+		return fmt.Errorf("tableHeader has %d cells, but columnPercentages defines %d columns", len(t.data.TableHeader), columnCount)
+	}
+
+	for i, row := range t.data.TableData {
+		if len(row) != columnCount {
+			return fmt.Errorf("tableData[%d] has %d cells, but columnPercentages defines %d columns", i, len(row), columnCount)
+		}
+	}
+
+	return nil
 }
 
 func (t *TableAttachment) doGenerate() {
@@ -125,6 +152,8 @@ func (t *TableAttachment) doGenerate() {
 		t.printTable()
 	})
 
+	// the page number is printed below the bottom margin, so it must not trigger an automatic page break
+	t.pdfGen.GetPdf().SetAutoPageBreak(false, t.pdfGen.GetMarginBottom())
 	din5008a.PageNumberingCustom(t.data.PageNumberPrefix, t.pdfGen, t.footerStartY, false)
 }
 
@@ -148,25 +177,10 @@ func (t *TableAttachment) printTimeInfo() {
 }
 
 func (t *TableAttachment) printTable() {
-	// check, if ColumnPercentages is nearly 100%
-	// small inaccuracy is allowed
-	// todo delete this and add it to request data validation
-	// todo rewrite to correct 100% validation
-	// ---
-	var pFull float64
-	for _, percentage := range t.data.ColumnPercentages {
-		pFull += percentage
-	}
-	if pFull < 99.9 || pFull > 100.1 {
-		t.LogError(errors.New("sum of ColumnPercentages out of range"))
-		return
-	}
-	// ---
-
 	var columnWidth = getColumnWithFromPercentage(t.pdfGen, t.data.ColumnPercentages)
 	var cellAlign []string
 
-	for i := 0; i <= len(t.data.TableData); i++ {
+	for range t.data.ColumnPercentages {
 		cellAlign = append(cellAlign, "LM")
 	}
 
