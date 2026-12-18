@@ -4,7 +4,7 @@ import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"codeberg.org/go-pdf/fpdf"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/rs/zerolog"
 	"io"
@@ -76,7 +76,7 @@ func (i *Invoice) SetDataFromRequest(request *http.Request) (err error) {
 		}
 	}(request.Body)
 
-	err = json.NewDecoder(request.Body).Decode(&i.data)
+	err = decodeJSONRequest(request, &i.data)
 	if err != nil {
 		return fmt.Errorf("read invoice request: %w", err)
 	}
@@ -90,9 +90,50 @@ func (i *Invoice) SetDataFromRequest(request *http.Request) (err error) {
 	return nil
 }
 
+// maxCustomMetaData is the number of custom info lines that fit into the DIN 5008 info block next to its 3 fixed lines.
+const maxCustomMetaData = 7
+
 func (i *Invoice) validateData() (err error) {
-	//TODO implement
-	return err
+	if err := validateAddress("senderAddress", i.data.SenderAddress); err != nil {
+		return err
+	}
+	if err := validateAddress("receiverAddress", i.data.ReceiverAddress); err != nil {
+		return err
+	}
+
+	meta := i.data.InvoiceMeta
+	if meta.InvoiceNumber == "" {
+		return errors.New("invoiceMeta.invoiceNumber must not be empty")
+	}
+	if meta.InvoiceDate == "" {
+		return errors.New("invoiceMeta.invoiceDate must not be empty")
+	}
+	if len(meta.CustomMetaData) > maxCustomMetaData {
+		return fmt.Errorf("invoiceMeta.customMetaData has %d entries, the DIN 5008 info block fits at most %d", len(meta.CustomMetaData), maxCustomMetaData)
+	}
+	for n, datum := range meta.CustomMetaData {
+		if datum.Name == "" {
+			return fmt.Errorf("invoiceMeta.customMetaData[%d].name must not be empty", n)
+		}
+	}
+
+	items := i.data.InvoiceBody.InvoicedItems
+	if len(items) == 0 {
+		return errors.New("invoiceBody.invoicedItems must contain at least one item")
+	}
+	for n, item := range items {
+		if item.Description == "" {
+			return fmt.Errorf("invoiceBody.invoicedItems[%d].description must not be empty", n)
+		}
+		if item.Quantity <= 0 {
+			return fmt.Errorf("invoiceBody.invoicedItems[%d].quantity must be greater than 0, got %g", n, item.Quantity)
+		}
+		if item.TaxRate < 0 || item.TaxRate > 100 {
+			return fmt.Errorf("invoiceBody.invoicedItems[%d].taxRate must be between 0 and 100, got %d", n, item.TaxRate)
+		}
+	}
+
+	return nil
 }
 
 func (i *Invoice) LogError(err error) {
@@ -146,7 +187,6 @@ func (i *Invoice) doGeneratePdf() {
 	infoData = append(infoData, din5008a.InfoData{Name: "Kundennummer:", Value: i.data.InvoiceMeta.CustomerNumber})
 	infoData = append(infoData, din5008a.InfoData{Name: "Rechnungsnummer:", Value: i.data.InvoiceMeta.InvoiceNumber})
 	infoData = append(infoData, din5008a.InfoData{Name: "Datum:", Value: i.data.InvoiceMeta.InvoiceDate})
-	//TODO check length and throw error, if over din norm
 	for _, datum := range i.data.InvoiceMeta.CustomMetaData {
 		infoData = append(infoData, din5008a.InfoData{Name: datum.Name, Value: datum.Value})
 	}
@@ -175,7 +215,7 @@ func (i *Invoice) printHeadlineAndOpeningText() {
 }
 
 func (i *Invoice) printInvoiceTable() {
-	var invoicedItems = [][]string{{}}
+	var invoicedItems [][]string
 
 	type taxSumType struct {
 		taxName string

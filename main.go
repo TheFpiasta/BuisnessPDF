@@ -2,6 +2,7 @@ package main
 
 import (
 	"SimpleInvoice/pdfType"
+	"errors"
 	"fmt"
 	"github.com/rs/zerolog"
 	"log"
@@ -59,7 +60,13 @@ func executeHandler(handler pdfType.PdfType, w http.ResponseWriter, r *http.Requ
 	err := handler.SetDataFromRequest(r)
 	if err != nil {
 		logError(fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, err))
-		http.Error(w, err.Error(), http.StatusBadRequest)
+
+		status := http.StatusBadRequest
+		var requestError *pdfType.RequestError
+		if errors.As(err, &requestError) {
+			status = requestError.Status
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 

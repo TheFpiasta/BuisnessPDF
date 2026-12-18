@@ -4,7 +4,7 @@ import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"codeberg.org/go-pdf/fpdf"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/rs/zerolog"
 	"io"
@@ -65,7 +65,7 @@ func (d *DeliveryNode) SetDataFromRequest(request *http.Request) (err error) {
 		}
 	}(request.Body)
 
-	err = json.NewDecoder(request.Body).Decode(&d.data)
+	err = decodeJSONRequest(request, &d.data)
 	if err != nil {
 		return fmt.Errorf("read delivery note request: %w", err)
 	}
@@ -80,8 +80,33 @@ func (d *DeliveryNode) SetDataFromRequest(request *http.Request) (err error) {
 }
 
 func (d *DeliveryNode) validateData() (err error) {
-	//TODO implement
-	return err
+	if err := validateAddress("senderAddress", d.data.SenderAddress); err != nil {
+		return err
+	}
+	if err := validateAddress("receiverAddress", d.data.ReceiverAddress); err != nil {
+		return err
+	}
+
+	if d.data.DeliveryMeta.DeliveryNodeNumber == "" {
+		return errors.New("deliveryMeta.deliveryNodeNumber must not be empty")
+	}
+	if d.data.DeliveryMeta.DeliveryDate == "" {
+		return errors.New("deliveryMeta.deliveryDate must not be empty")
+	}
+
+	if len(d.data.DeliveryItems) == 0 {
+		return errors.New("deliveryItems must contain at least one item")
+	}
+	for n, item := range d.data.DeliveryItems {
+		if item.Description == "" {
+			return fmt.Errorf("deliveryItems[%d].description must not be empty", n)
+		}
+		if item.Quantity <= 0 {
+			return fmt.Errorf("deliveryItems[%d].quantity must be greater than 0, got %g", n, item.Quantity)
+		}
+	}
+
+	return nil
 }
 
 func (d *DeliveryNode) LogError(err error) {
@@ -161,7 +186,7 @@ func (d *DeliveryNode) printHeadlineAndOpeningText() {
 }
 
 func (d *DeliveryNode) printDeliveryTable() {
-	var items = [][]string{{}}
+	var items [][]string
 
 	for _, item := range d.data.DeliveryItems {
 		items = append(items,

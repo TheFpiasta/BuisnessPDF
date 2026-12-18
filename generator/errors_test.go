@@ -88,6 +88,20 @@ func TestGeneratorMethods_errorNamesFunctionAndValue(t *testing.T) {
 		{name: "PrintTableHeader cell count mismatch", call: func(c *PDFGenerator) {
 			c.PrintTableHeader([]string{"a", "b"}, []float64{1, 2, 3}, []string{"LM", "LM", "LM"})
 		}, wantParts: []string{"PrintTableHeader", "2", "3"}},
+		{name: "PrintTableHeader alignment count mismatch", call: func(c *PDFGenerator) {
+			c.PrintTableHeader([]string{"a", "b"}, []float64{1, 2}, []string{"LM"})
+		}, wantParts: []string{"PrintTableHeader", "columnAlignStrings has 1", "columnWidth has 2"}},
+		{name: "PrintTableBody row with more cells than columns", call: func(c *PDFGenerator) {
+			c.PrintTableBody([][]string{{"a", "b"}, {"c", "d", "e"}}, []float64{1, 2}, []string{"LM", "LM"})
+		}, wantParts: []string{"PrintTableBody", "row 1 has 3 cells", "2 columns"}},
+		{name: "PrintTableBody row with fewer cells than columns", call: func(c *PDFGenerator) {
+			c.PrintTableBody([][]string{{"a"}}, []float64{1, 2}, []string{"LM", "LM"})
+		}, wantParts: []string{"PrintTableBody", "row 0 has 1 cells", "2 columns"}},
+		{name: "PrintTableFooter row with more cells than columns", call: func(c *PDFGenerator) {
+			c.PrintTableFooter([][]string{{"a", "b", "c"}}, []float64{1, 2}, []string{"LM", "LM"})
+		}, wantParts: []string{"PrintTableFooter", "row 0 has 3 cells", "2 columns"}},
+		{name: "PrintPdfTextFormatted unknown border letter", call: func(c *PDFGenerator) { c.PrintPdfTextFormatted("Pos", "", "LM", "TX", false, Color{}, 10, 10) }, wantParts: []string{"PrintPdfTextFormatted", "borderStr", `"TX"`, `"Pos"`}},
+		{name: "PrintPdfTextFormatted full border mixed with sides", call: func(c *PDFGenerator) { c.PrintPdfTextFormatted("Pos", "", "LM", "1L", false, Color{}, 10, 10) }, wantParts: []string{"PrintPdfTextFormatted", "borderStr", `"1L"`}},
 		{name: "PrintTableBody width/align mismatch", call: func(c *PDFGenerator) { c.PrintTableBody([][]string{{"a"}}, []float64{1, 2, 3}, []string{"LM", "LM"}) }, wantParts: []string{"PrintTableBody", "3", "2"}},
 		{name: "PrintTableFooter width/align mismatch", call: func(c *PDFGenerator) { c.PrintTableFooter([][]string{{"a"}}, []float64{1, 2, 3}, []string{"LM", "LM"}) }, wantParts: []string{"PrintTableFooter", "3", "2"}},
 		{name: "SetFontGapY negative names fontGapY", call: func(c *PDFGenerator) { c.SetFontGapY(-1.25) }, wantParts: []string{"SetFontGapY", "fontGapY", "-1.25"}, notParts: []string{"Text size"}},

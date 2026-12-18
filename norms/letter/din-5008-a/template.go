@@ -3,8 +3,9 @@ package din5008a
 import (
 	"SimpleInvoice/generator"
 	"fmt"
-	"github.com/rs/zerolog"
 	"net/url"
+
+	"github.com/rs/zerolog"
 )
 
 type InfoData struct {
@@ -62,15 +63,22 @@ func MetaInfo(pdfGen *generator.PDFGenerator, data []InfoData) {
 		}
 	}
 
-	//todo check max width
-	//todo check max length
+	const gapNameValue = 2
+	if width := maxNameLength + gapNameValue + maxValueLength; width > MetaInfoStopX-MetaInfoStartX {
+		pdfGen.SetError(fmt.Errorf("MetaInfo: info block is %.2f mm wide (longest name %.2f mm, longest value %.2f mm), DIN 5008 allows %.2f mm", width, maxNameLength, maxValueLength, MetaInfoStopX-MetaInfoStartX))
+		return
+	}
 
 	pdfGen.SetCursor(MetaInfoStartX, MetaInfoStartY)
 	for _, datum := range data {
 		pdfGen.PrintLnPdfText(datum.Name, "", "L")
 	}
 
-	const gapNameValue = 2
+	if _, y := pdfGen.GetCursor(); y-FontGab10 > MetaInfoStopY {
+		pdfGen.SetError(fmt.Errorf("MetaInfo: %d info lines end at y %.2f mm, DIN 5008 allows the info block down to y %.2f mm", len(data), y-FontGab10, float64(MetaInfoStopY)))
+		return
+	}
+
 	pdfGen.SetCursor(MetaInfoStartX+maxNameLength+gapNameValue, MetaInfoStartY)
 
 	for _, datum := range data {

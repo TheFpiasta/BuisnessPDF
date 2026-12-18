@@ -4,7 +4,6 @@ import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"codeberg.org/go-pdf/fpdf"
-	"encoding/json"
 	"fmt"
 	"github.com/rs/zerolog"
 	"io"
@@ -44,7 +43,7 @@ func (t *TableAttachment) SetDataFromRequest(request *http.Request) (err error) 
 		}
 	}(request.Body)
 
-	err = json.NewDecoder(request.Body).Decode(&t.data)
+	err = decodeJSONRequest(request, &t.data)
 	if err != nil {
 		return fmt.Errorf("read table attachment request: %w", err)
 	}
@@ -154,7 +153,7 @@ func (t *TableAttachment) printHeadline() {
 	t.pdfGen.SetFontSize(din5008a.FontSize10 + 5)
 	x, y := t.pdfGen.GetCursor()
 
-	//todo is this DIN conform or how to design the second page???
+	// the headline starts below the 27 mm letterhead field, at 32 mm like the information block in the DIN 5008 Form A template
 	y = din5008a.HeaderStopY + 5
 	t.pdfGen.SetCursor(x, y)
 	t.pdfGen.PrintLnPdfText(t.data.Headline, "b", "L")

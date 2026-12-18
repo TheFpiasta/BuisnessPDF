@@ -33,7 +33,7 @@
         "phone": "+49 (0) 123456789",
         "email": "hello@musterfirma.de",
         "web": "musterfirma.de",
-        "logoSvg": "https://cdn.pictro.de/Test/logoTest.png",
+        "mimeLogoUrl": "https://cdn.pictro.de/Test/logoTest.png",
         "iban": "DE123456789",
         "bic": "XXX123456",
         "taxNumber": "123/456/789",

@@ -33,7 +33,7 @@
     "phone": "+49 (0) 123456789",
     "email": "hello@musterfirma.de",
     "web": "musterfirma.de",
-    "logoSvg": "https://cdn.pictro.de/Test/logoTest.png",
+    "mimeLogoUrl": "https://cdn.pictro.de/Test/logoTest.png",
     "iban": "DE123456789",
     "bic": "XXX123456",
     "taxNumber": "123/456/789",
@@ -48,7 +48,7 @@
     "openingText": "Hello, /n this is the opening line.",
     "headlineText": "Headline is here",
     "closingText": "And hire is the closing line. /n/n If you would like to contribute to SimpleInvoice, please fork the \n repository and submit a pull request. Contributions are always welcome, and we appreciate your \n help in making SimpleInvoice even better!",
-    "agb": "At the end some agb's about the delivery. TODO: Can we refactor this?"
+    "agb": "Our general terms and conditions apply to this delivery."
   },
   "deliveryItems": [
     {

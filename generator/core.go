@@ -124,11 +124,12 @@ func (core *PDFGenerator) PrintPdfText(text string, styleStr string, alignStr st
 
 	if len(text) == 0 {
 		core.logger.Warn().Msg("No text to print, return now. Please use NewLine() to print a new line.")
-		//core.pdf.SetError(errorsWithStack.New("No text to print, return now."))
 		return
 	}
 
-	// TODO adjust style string ("B" (bold), "I" (italic), "U" (underscore), "S" (strike-out) or any combination. The default value (specified with an empty string) is regular.)
+	if !core.checkStyle("PrintPdfText", styleStr, text) {
+		return
+	}
 	// <--
 
 	core.pdf.SetFont(core.data.FontName, styleStr, core.GetFontSize())
@@ -146,9 +147,47 @@ func (core *PDFGenerator) PrintPdfText(text string, styleStr string, alignStr st
 		x := core.pdf.GetX()
 		core.pdf.SetX(x - stringWidth/2)
 		core.pdf.Cell(stringWidth, lineHeight, text)
-		//default:
-		//	core.pdf.SetError(errorsWithStack.New("can't interpret the given text align code"))
 	}
+}
+
+// checkStyle sets an error naming the calling function and returns false when styleStr is no style of the generator's font.
+// OpenSans has the styles "", "l", "i", "b" and "m", the built-in fonts "", "b", "i" and "bi";
+// each can be combined with "u" (underline) and "s" (strike-out), in lower or upper case.
+func (core *PDFGenerator) checkStyle(function string, styleStr string, text string) bool {
+	variant := strings.NewReplacer("u", "", "s", "").Replace(strings.ToLower(styleStr))
+	validVariants, allowed := map[string]bool{"": true, "b": true, "i": true, "bi": true, "ib": true}, `"", "b", "i", "bi"`
+	if core.data.FontName == "OpenSans" {
+		validVariants, allowed = map[string]bool{"": true, "l": true, "i": true, "b": true, "m": true}, `"", "l", "i", "b", "m"`
+	}
+
+	if validVariants[variant] {
+		return true
+	}
+
+	core.pdf.SetError(fmt.Errorf("%s: styleStr %q is no style of font %q, allowed are %s, each optionally with u (underline) and s (strike-out) (text %q)", function, styleStr, core.data.FontName, allowed, text))
+	return false
+}
+
+// isCellAlign reports whether alignStr is an alignment the PDF library's CellFormat understands:
+// "J" (justified), or at most one of L, C, R (horizontal) combined with at most one of T, M, B, A (vertical).
+func isCellAlign(alignStr string) bool {
+	if alignStr == "J" {
+		return true
+	}
+
+	horizontal, vertical := 0, 0
+	for _, letter := range alignStr {
+		switch {
+		case strings.ContainsRune("LCR", letter):
+			horizontal++
+		case strings.ContainsRune("TMBA", letter):
+			vertical++
+		default:
+			return false
+		}
+	}
+
+	return horizontal <= 1 && vertical <= 1
 }
 
 // PrintLnPdfText prints from the current cursor position a simple text cell in the PDF
@@ -184,11 +223,12 @@ func (core *PDFGenerator) PrintLnPdfText(text string, styleStr string, alignStr 
 
 	if len(text) == 0 {
 		core.logger.Warn().Msg("No text to print, return now. Please use NewLine() to print a new line.")
-		//core.pdf.SetError(errorsWithStack.New("No text to print, return now. Please use NewLine() to print a new line."))
 		return
 	}
 
-	// TODO adjust style string ("B" (bold), "I" (italic), "U" (underscore), "S" (strike-out) or any combination. The default value (specified with an empty string) is regular.)
+	if !core.checkStyle("PrintLnPdfText", styleStr, text) {
+		return
+	}
 	// <--
 
 	lines := core.extractLinesFromText(text)
@@ -301,13 +341,10 @@ func (core *PDFGenerator) PrintPdfTextFormatted(text string, styleStr string, al
 	}
 
 	// --> validate inputs
-
-	//TODO refactor this
-	//valideAlignStrs := map[string]bool{"L": true, "R": true, "C": true}
-	//if !valideAlignStrs[alignStr] {
-	//	core.pdf.SetError(errorsWithStack.New(fmt.Sprintf("\"%s\" is not a valid alignStr of \"L\", \"R\" or \"C\".", alignStr)))
-	//	return
-	//}
+	if !isCellAlign(alignStr) {
+		core.pdf.SetError(fmt.Errorf("PrintPdfTextFormatted: alignStr must be \"J\" or combine at most one of L, C, R with at most one of T, M, B, A, got %q (text %q)", alignStr, text))
+		return
+	}
 
 	if cellHeight <= 0 {
 		core.pdf.SetError(fmt.Errorf("PrintPdfTextFormatted: cellHeight must be greater than 0, got %g (text %q)", cellHeight, text))
@@ -318,8 +355,14 @@ func (core *PDFGenerator) PrintPdfTextFormatted(text string, styleStr string, al
 		return
 	}
 
-	// TODO adjust style string ("B" (bold), "I" (italic), "U" (underscore), "S" (strike-out) or any combination. The default value (specified with an empty string) is regular.)
-	// TODO valide borderStr?
+	if !core.checkStyle("PrintPdfTextFormatted", styleStr, text) {
+		return
+	}
+
+	if borderStr != "1" && strings.Trim(strings.ToUpper(borderStr), "LTRB") != "" {
+		core.pdf.SetError(fmt.Errorf("PrintPdfTextFormatted: borderStr must be empty, \"1\" or a combination of L, T, R and B, got %q (text %q)", borderStr, text))
+		return
+	}
 	// <--
 
 	core.pdf.SetFont(core.data.FontName, styleStr, core.GetFontSize())
@@ -485,7 +528,10 @@ func (core *PDFGenerator) PrintTableHeader(cells []string, columnWidth []float64
 		return
 	}
 
-	// TODO check all columnWidths
+	if len(columnAlignStrings) != len(columnWidth) {
+		core.pdf.SetError(fmt.Errorf("PrintTableHeader: columnAlignStrings has %d entries, but columnWidth has %d", len(columnAlignStrings), len(columnWidth)))
+		return
+	}
 	// <--
 
 	referenceX := core.pdf.GetX()
@@ -525,8 +571,12 @@ func (core *PDFGenerator) PrintTableBody(cells [][]string, columnWidths []float6
 		return
 	}
 
-	// TODO check all cells, that the length is equal to len(columnWidths) or len (columnAlignStrings)
-
+	for i, row := range cells {
+		if len(row) != len(columnWidths) {
+			core.pdf.SetError(fmt.Errorf("PrintTableBody: row %d has %d cells, but the table has %d columns", i, len(row), len(columnWidths)))
+			return
+		}
+	}
 	// <--
 
 	referenceX := core.pdf.GetX()
@@ -573,7 +623,6 @@ func (core *PDFGenerator) PrintTableBody(cells [][]string, columnWidths []float6
 //
 // referenceX defines the left row position to set the cursor at the end to a new line.
 func (core *PDFGenerator) printTableBodyRow(extractedLines [][]string, currentLine int, maxItems int, alignStrings []string, newlineHeight float64, columnWidth []float64, referenceX float64) {
-	// TODO input validation
 	for j, cell := range extractedLines {
 		var text = ""
 		var borderStr = ""
@@ -614,8 +663,12 @@ func (core *PDFGenerator) PrintTableFooter(cells [][]string, columnWidths []floa
 		return
 	}
 
-	// TODO check all cells, that the length is equal to len(columnWidths) or len (columnAlignStrings)
-
+	for i, row := range cells {
+		if len(row) != len(columnWidths) {
+			core.pdf.SetError(fmt.Errorf("PrintTableFooter: row %d has %d cells, but the table has %d columns", i, len(row), len(columnWidths)))
+			return
+		}
+	}
 	// <--
 	if core.strictErrorHandling == true && core.pdf.Err() {
 		return
