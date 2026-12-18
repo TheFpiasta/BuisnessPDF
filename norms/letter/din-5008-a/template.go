@@ -3,7 +3,6 @@ package din5008a
 import (
 	"SimpleInvoice/generator"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
 	"github.com/rs/zerolog"
 	"net/url"
 )
@@ -22,7 +21,7 @@ func FullAddressesAndInfoPart(pdfGen *generator.PDFGenerator, senderInfo FullAdr
 func MimeImageHeader(pdfGen *generator.PDFGenerator, strUrl string) {
 	urlStruct, err := url.Parse(strUrl)
 	if err != nil {
-		pdfGen.SetError(errorsWithStack.New(err.Error()))
+		pdfGen.SetError(fmt.Errorf("MimeImageHeader: parse logo URL: %w", err))
 		return
 	}
 	const marginRight = Width - MetaInfoStopX
@@ -178,7 +177,7 @@ func Footer(content func(maxFooterHeight float64) (footerStartY float64), pdfGen
 
 	footerStartY = content(startAtY)
 	if footerStartY <= BodyStartY || footerStartY > Height {
-		return -1, errorsWithStack.New(fmt.Sprintf("footerStartY %.4f out of range [%.4f, %.4f)", footerStartY, BodyStartY, Width))
+		return -1, fmt.Errorf("Footer: footer content starts at y %.2f, outside the allowed range (%.2f, %.2f]", footerStartY, BodyStartY, Height)
 	}
 
 	pdfGen.DrawLine(BodyStartX, footerStartY-1, BodyStopX, footerStartY-1)

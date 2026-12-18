@@ -1,13 +1,13 @@
 package pdfType
 
 import (
-	"github.com/jung-kurt/gofpdf"
+	"codeberg.org/go-pdf/fpdf"
 	"net/http"
 )
 
 type PdfType interface {
 	SetDataFromRequest(request *http.Request) (err error)
-	GeneratePDF() (*gofpdf.Fpdf, error)
+	GeneratePDF() (*fpdf.Fpdf, error)
 	LogError(err error)
 
 	validateData() (err error)

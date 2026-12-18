@@ -5,7 +5,7 @@ This project is a simple API built in Golang that allows users to create invoice
 
 To run the Invoice PDF Creator API, follow these steps:
 
-1. Install Go Version 1.18.x from the official webpage [https://go.dev/](https://go.dev/)
+1. Install Go Version 1.27.5 or newer from the official webpage [https://go.dev/](https://go.dev/)
 2. Clone the repository to your local machine. ```git clone https://github.com/TheFpiasta/SimpleInvoice.git```
 3. Run ``go run main.go`` in the terminal from the root directory of the project.
 4. The server should start running on [http://localhost:10000](http://localhost:10000).

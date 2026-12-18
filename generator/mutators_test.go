@@ -1,8 +1,8 @@
 package generator
 
 import (
-	"github.com/go-errors/errors"
-	errorsWithStack "github.com/go-errors/errors"
+	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -602,9 +602,9 @@ func TestPDFGenerator_SetError(t *testing.T) {
 			args: args{err: errors.New("test error")},
 		},
 		{
-			name: "errors with stack",
+			name: "wrapped error",
 			data: _defaultMetaData,
-			args: args{err: errorsWithStack.New("test error")},
+			args: args{err: fmt.Errorf("context: %w", errors.New("test error"))},
 		},
 	}
 	for _, tt := range tests {

@@ -1,7 +1,7 @@
 package generator
 
 import (
-	"github.com/jung-kurt/gofpdf"
+	"codeberg.org/go-pdf/fpdf"
 	"github.com/rs/zerolog"
 	"os"
 	"reflect"
@@ -45,7 +45,7 @@ func TestNewPDFGenerator(t *testing.T) {
 
 func TestPDFGenerator_DrawLine(t *testing.T) {
 	type fields struct {
-		pdf                 *gofpdf.Fpdf
+		pdf                 *fpdf.Fpdf
 		data                MetaData
 		maxSaveX            float64
 		maxSaveY            float64
@@ -423,7 +423,7 @@ func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 
 func TestPDFGenerator_PrintTableBody(t *testing.T) {
 	type fields struct {
-		pdf                 *gofpdf.Fpdf
+		pdf                 *fpdf.Fpdf
 		data                MetaData
 		maxSaveX            float64
 		maxSaveY            float64
@@ -457,7 +457,7 @@ func TestPDFGenerator_PrintTableBody(t *testing.T) {
 
 func TestPDFGenerator_PrintTableFooter(t *testing.T) {
 	type fields struct {
-		pdf                 *gofpdf.Fpdf
+		pdf                 *fpdf.Fpdf
 		data                MetaData
 		maxSaveX            float64
 		maxSaveY            float64
@@ -491,7 +491,7 @@ func TestPDFGenerator_PrintTableFooter(t *testing.T) {
 
 func TestPDFGenerator_PrintTableHeader(t *testing.T) {
 	type fields struct {
-		pdf                 *gofpdf.Fpdf
+		pdf                 *fpdf.Fpdf
 		data                MetaData
 		maxSaveX            float64
 		maxSaveY            float64
@@ -526,7 +526,7 @@ func TestPDFGenerator_PrintTableHeader(t *testing.T) {
 //addNewPageIfNecessary currently not implemented
 //func TestPDFGenerator_addNewPageIfNecessary(t *testing.T) {
 //	type fields struct {
-//		pdf                 *gofpdf.Fpdf
+//		pdf                 *fpdf.Fpdf
 //		data                MetaData
 //		maxSaveX            float64
 //		maxSaveY            float64
@@ -606,7 +606,7 @@ func TestPDFGenerator_extractLinesFromText(t *testing.T) {
 
 func TestPDFGenerator_printTableBodyRow(t *testing.T) {
 	type fields struct {
-		pdf                 *gofpdf.Fpdf
+		pdf                 *fpdf.Fpdf
 		data                MetaData
 		maxSaveX            float64
 		maxSaveY            float64

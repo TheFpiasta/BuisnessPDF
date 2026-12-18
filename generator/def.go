@@ -1,15 +1,15 @@
 package generator
 
 import (
-	"github.com/jung-kurt/gofpdf"
+	"codeberg.org/go-pdf/fpdf"
 	"github.com/rs/zerolog"
 	"net/url"
 )
 
-// PDFGenerator is a light-way PDF document generator witch simplify and enhanced [github.com/jung-kurt/gofpdf].
+// PDFGenerator is a light-way PDF document generator witch simplify and enhanced [codeberg.org/go-pdf/fpdf].
 // The implemented methods focused primary on creating easy clean invoices or B2B letters.
 type PDFGenerator struct {
-	pdf                  *gofpdf.Fpdf
+	pdf                  *fpdf.Fpdf
 	data                 MetaData
 	maxSaveX             float64
 	maxSaveY             float64
@@ -80,7 +80,7 @@ type Generator interface {
 	PrintTableBody(cells [][]string, columnWidths []float64, columnAlignStrings []string)
 	PrintTableFooter(cells [][]string, columnWidths []float64, columnAlignStrings []string)
 
-	GetPdf() *gofpdf.Fpdf
+	GetPdf() *fpdf.Fpdf
 	GetError() error
 	SetError(err error)
 	ComputeStringLength(str string) (length float64)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/rs/zerolog"
 	"net/http"
@@ -101,6 +102,117 @@ func rows(count int, columns int) [][]string {
 		table = append(table, row)
 	}
 	return table
+}
+
+func TestLogError_logsMessageVerbatim(t *testing.T) {
+	const message = "sum is 100% wrong, %d %s %v"
+
+	errs := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "plain error", err: errors.New(message), want: message},
+		{name: "wrapped error", err: fmt.Errorf("outer step: %w", errors.New(message)), want: "outer step: " + message},
+	}
+
+	for _, e := range errs {
+		t.Run(e.name, func(t *testing.T) {
+			var output bytes.Buffer
+			previous := logger
+			logger = zerolog.New(&output)
+			t.Cleanup(func() { logger = previous })
+
+			logError(e.err)
+
+			if !strings.Contains(output.String(), e.want) {
+				t.Errorf("log output does not contain %q verbatim: %s", e.want, output.String())
+			}
+		})
+	}
+}
+
+// captureLog sends the package logger into a buffer for the duration of the test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+
+	var output bytes.Buffer
+	previous := logger
+	logger = zerolog.New(&output)
+	t.Cleanup(func() { logger = previous })
+
+	return &output
+}
+
+func TestExecuteHandler_errorLogNamesRouteAndResponseCarriesCause(t *testing.T) {
+	tests := []struct {
+		name       string
+		handler    http.HandlerFunc
+		path       string
+		body       string
+		wantStatus int
+		wantBody   string // the start of the response body
+	}{
+		{
+			name:       "invalid table request",
+			handler:    attachmentTableRequest,
+			path:       "/attachment/table",
+			body:       `{"tableHeader":["a","b","c"],"tableData":[],"columnPercentages":[25,25,40]}`,
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "validate table attachment request: sum of columnPercentages must be 100, got 90",
+		},
+		{
+			name:       "invoice generation fails",
+			handler:    invoiceRequest,
+			path:       "/invoice",
+			body:       `{"senderInfo":{"mimeLogoUrl":"http://[::1"}}`,
+			wantStatus: http.StatusInternalServerError,
+			wantBody:   "generate invoice PDF: MimeImageHeader: parse logo URL: ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := captureLog(t)
+			request := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+			recorder := httptest.NewRecorder()
+
+			tt.handler(recorder, request)
+
+			if recorder.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", recorder.Code, tt.wantStatus)
+			}
+			if !strings.HasPrefix(recorder.Body.String(), tt.wantBody) {
+				t.Errorf("response body %q does not start with %q", recorder.Body.String(), tt.wantBody)
+			}
+			wantLog := "POST " + tt.path + ": " + tt.wantBody
+			if !strings.Contains(output.String(), wantLog) {
+				t.Errorf("log output does not contain %q: %s", wantLog, output.String())
+			}
+		})
+	}
+}
+
+// failingResponseWriter accepts headers, but every body write fails.
+type failingResponseWriter struct{ header http.Header }
+
+func (w *failingResponseWriter) Header() http.Header        { return w.header }
+func (w *failingResponseWriter) WriteHeader(statusCode int) {}
+func (w *failingResponseWriter) Write([]byte) (int, error) {
+	return 0, errors.New("broken pipe")
+}
+
+func TestExecuteHandler_failedResponseWriteIsLoggedWithRoute(t *testing.T) {
+	output := captureLog(t)
+	body := toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))
+	request := httptest.NewRequest(http.MethodPost, "/attachment/table", bytes.NewReader(body))
+
+	attachmentTableRequest(&failingResponseWriter{header: http.Header{}}, request)
+
+	want := "POST /attachment/table: write PDF response: "
+	if !strings.Contains(output.String(), want) || !strings.Contains(output.String(), "broken pipe") {
+		t.Errorf("log output does not contain %q with the write error: %s", want, output.String())
+	}
 }
 
 func TestExampleRequestsReturnPdf(t *testing.T) {

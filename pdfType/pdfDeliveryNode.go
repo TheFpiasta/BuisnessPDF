@@ -3,21 +3,20 @@ package pdfType
 import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
+	"codeberg.org/go-pdf/fpdf"
 	"encoding/json"
-	errorsWithStack "github.com/go-errors/errors"
-	"github.com/jung-kurt/gofpdf"
+	"fmt"
 	"github.com/rs/zerolog"
 	"io"
 	"net/http"
 )
 
 type DeliveryNode struct {
-	data          deliveryNodeRequestData
-	meta          PdfMeta
-	logger        *zerolog.Logger
-	printErrStack bool
-	pdfGen        *generator.PDFGenerator
-	footerStartY  float64
+	data         deliveryNodeRequestData
+	meta         PdfMeta
+	logger       *zerolog.Logger
+	pdfGen       *generator.PDFGenerator
+	footerStartY float64
 }
 
 type deliveryNodeRequestData struct {
@@ -54,8 +53,7 @@ func NewDeliveryNode(logger *zerolog.Logger) *DeliveryNode {
 				SizeLarge:   din5008a.FontSize10 + 5,
 			},
 		},
-		logger:        logger,
-		printErrStack: logger.GetLevel() <= zerolog.DebugLevel,
+		logger: logger,
 	}
 }
 
@@ -63,19 +61,19 @@ func (d *DeliveryNode) SetDataFromRequest(request *http.Request) (err error) {
 	defer func(Body io.ReadCloser) {
 		err := Body.Close()
 		if err != nil {
-			d.LogError(err)
+			d.LogError(fmt.Errorf("close delivery note request body: %w", err))
 		}
 	}(request.Body)
 
 	err = json.NewDecoder(request.Body).Decode(&d.data)
 	if err != nil {
-		return err
+		return fmt.Errorf("read delivery note request: %w", err)
 	}
 
 	err = d.validateData()
 	if err != nil {
 		d.data = deliveryNodeRequestData{}
-		return err
+		return fmt.Errorf("validate delivery note request: %w", err)
 	}
 
 	return nil
@@ -87,18 +85,10 @@ func (d *DeliveryNode) validateData() (err error) {
 }
 
 func (d *DeliveryNode) LogError(err error) {
-	var errStr string
-
-	if _, ok := err.(*errorsWithStack.Error); ok && d.printErrStack {
-		errStr = err.(*errorsWithStack.Error).ErrorStack()
-	} else {
-		errStr = err.Error()
-	}
-
-	d.logger.Error().Msgf(errStr)
+	d.logger.Error().Msg(err.Error())
 }
 
-func (d *DeliveryNode) GeneratePDF() (*gofpdf.Fpdf, error) {
+func (d *DeliveryNode) GeneratePDF() (*fpdf.Fpdf, error) {
 	d.logger.Debug().Msg("generate delivery node")
 
 	pdfGen, err := generator.NewPDFGenerator(
@@ -125,7 +115,7 @@ func (d *DeliveryNode) GeneratePDF() (*gofpdf.Fpdf, error) {
 	)
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generate delivery note PDF: %w", err)
 	}
 
 	d.pdfGen = pdfGen
@@ -133,7 +123,11 @@ func (d *DeliveryNode) GeneratePDF() (*gofpdf.Fpdf, error) {
 
 	d.doGeneratePdf()
 
-	return d.pdfGen.GetPdf(), d.pdfGen.GetError()
+	if err := d.pdfGen.GetError(); err != nil {
+		return nil, fmt.Errorf("generate delivery note PDF: %w", err)
+	}
+
+	return d.pdfGen.GetPdf(), nil
 }
 
 func (d *DeliveryNode) doGeneratePdf() {

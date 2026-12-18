@@ -3,10 +3,9 @@ package pdfType
 import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
+	"codeberg.org/go-pdf/fpdf"
 	"encoding/json"
 	"fmt"
-	errorsWithStack "github.com/go-errors/errors"
-	"github.com/jung-kurt/gofpdf"
 	"github.com/rs/zerolog"
 	"io"
 	"net/http"
@@ -14,12 +13,11 @@ import (
 )
 
 type Invoice struct {
-	data          invoiceRequestData
-	meta          PdfMeta
-	logger        *zerolog.Logger
-	printErrStack bool
-	pdfGen        *generator.PDFGenerator
-	footerStartY  float64
+	data         invoiceRequestData
+	meta         PdfMeta
+	logger       *zerolog.Logger
+	pdfGen       *generator.PDFGenerator
+	footerStartY float64
 }
 
 type invoiceRequestData struct {
@@ -66,8 +64,7 @@ func NewInvoice(logger *zerolog.Logger) *Invoice {
 				SizeLarge:   din5008a.FontSize10 + 5,
 			},
 		},
-		logger:        logger,
-		printErrStack: logger.GetLevel() <= zerolog.DebugLevel,
+		logger: logger,
 	}
 }
 
@@ -75,19 +72,19 @@ func (i *Invoice) SetDataFromRequest(request *http.Request) (err error) {
 	defer func(Body io.ReadCloser) {
 		err := Body.Close()
 		if err != nil {
-			i.LogError(err)
+			i.LogError(fmt.Errorf("close invoice request body: %w", err))
 		}
 	}(request.Body)
 
 	err = json.NewDecoder(request.Body).Decode(&i.data)
 	if err != nil {
-		return err
+		return fmt.Errorf("read invoice request: %w", err)
 	}
 
 	err = i.validateData()
 	if err != nil {
 		i.data = invoiceRequestData{}
-		return err
+		return fmt.Errorf("validate invoice request: %w", err)
 	}
 
 	return nil
@@ -99,18 +96,10 @@ func (i *Invoice) validateData() (err error) {
 }
 
 func (i *Invoice) LogError(err error) {
-	var errStr string
-
-	if _, ok := err.(*errorsWithStack.Error); ok && i.printErrStack {
-		errStr = err.(*errorsWithStack.Error).ErrorStack()
-	} else {
-		errStr = err.Error()
-	}
-
-	i.logger.Error().Msgf(errStr)
+	i.logger.Error().Msg(err.Error())
 }
 
-func (i *Invoice) GeneratePDF() (*gofpdf.Fpdf, error) {
+func (i *Invoice) GeneratePDF() (*fpdf.Fpdf, error) {
 	i.logger.Debug().Msg("generate invoice")
 
 	pdfGen, err := generator.NewPDFGenerator(
@@ -137,7 +126,7 @@ func (i *Invoice) GeneratePDF() (*gofpdf.Fpdf, error) {
 	)
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generate invoice PDF: %w", err)
 	}
 
 	i.pdfGen = pdfGen
@@ -145,7 +134,11 @@ func (i *Invoice) GeneratePDF() (*gofpdf.Fpdf, error) {
 
 	i.doGeneratePdf()
 
-	return pdfGen.GetPdf(), pdfGen.GetError()
+	if err := pdfGen.GetError(); err != nil {
+		return nil, fmt.Errorf("generate invoice PDF: %w", err)
+	}
+
+	return pdfGen.GetPdf(), nil
 }
 
 func (i *Invoice) doGeneratePdf() {
