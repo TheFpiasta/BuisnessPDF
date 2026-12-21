@@ -1,11 +1,14 @@
 package generator
 
 import (
-	"github.com/rs/zerolog"
+	"SimpleInvoice/config"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/rs/zerolog"
 )
 
 var _logger = zerolog.New(zerolog.ConsoleWriter{Out: os.Stdout}).Level(zerolog.DebugLevel).With().Timestamp().Logger()
@@ -39,6 +42,46 @@ func TestNewPDFGenerator(t *testing.T) {
 			}
 
 		})
+	}
+}
+
+// setFontDirectory sets the configured font directory for the duration of the test.
+func setFontDirectory(t *testing.T, directory string) {
+	t.Helper()
+
+	previous := config.Pdf.FontDirectory
+	config.Pdf.FontDirectory = directory
+	t.Cleanup(func() { config.Pdf.FontDirectory = previous })
+}
+
+func TestNewPDFGenerator_loadsOpenSansFromTheConfiguredFontDirectory(t *testing.T) {
+	// the working directory stays the package directory, which has no fonts directory
+	fontDirectory, err := filepath.Abs(filepath.Join("..", "fonts"))
+	if err != nil {
+		t.Fatalf("resolve font directory: %v", err)
+	}
+	setFontDirectory(t, fontDirectory)
+	data := _defaultMetaData
+	data.FontName = "OpenSans"
+
+	_, err = NewPDFGenerator(data, false, &_logger, func() {}, func(isLastPage bool) {})
+
+	if err != nil {
+		t.Fatalf("NewPDFGenerator() error = %v, want the fonts loaded from %s", err, fontDirectory)
+	}
+}
+
+func TestNewPDFGenerator_missingFontDirectoryNamesTheFontPath(t *testing.T) {
+	missingDirectory := filepath.Join(t.TempDir(), "no-fonts")
+	setFontDirectory(t, missingDirectory)
+	data := _defaultMetaData
+	data.FontName = "OpenSans"
+
+	_, err := NewPDFGenerator(data, false, &_logger, func() {}, func(isLastPage bool) {})
+
+	want := filepath.Join(missingDirectory, "OpenSans-Regular.ttf")
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("error %v does not name the font path %s", err, want)
 	}
 }
 

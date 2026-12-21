@@ -1,13 +1,15 @@
 package generator
 
 import (
-	"codeberg.org/go-pdf/fpdf"
+	"SimpleInvoice/config"
 	"fmt"
-	"github.com/rs/zerolog"
 	"math"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"codeberg.org/go-pdf/fpdf"
+	"github.com/rs/zerolog"
 )
 
 // NewPDFGenerator construct and return a new PDFGenerator instance.
@@ -50,13 +52,13 @@ func NewPDFGenerator(data MetaData, strictErrorHandling bool, logger *zerolog.Lo
 	// <--
 
 	// create new PDF
-	pdf := fpdf.New("P", data.Unit, "A4", "")
+	pdf := fpdf.New("P", data.Unit, "A4", config.Pdf.FontDirectory)
 	if data.FontName == "OpenSans" {
-		pdf.AddUTF8Font("OpenSans", "", "fonts/OpenSans-Regular.ttf")
-		pdf.AddUTF8Font("OpenSans", "l", "fonts/OpenSans-Light.ttf")
-		pdf.AddUTF8Font("OpenSans", "i", "fonts/OpenSans-Italic.ttf")
-		pdf.AddUTF8Font("OpenSans", "b", "fonts/OpenSans-Bold.ttf")
-		pdf.AddUTF8Font("OpenSans", "m", "fonts/OpenSans-Medium.ttf")
+		pdf.AddUTF8Font("OpenSans", "", "OpenSans-Regular.ttf")
+		pdf.AddUTF8Font("OpenSans", "l", "OpenSans-Light.ttf")
+		pdf.AddUTF8Font("OpenSans", "i", "OpenSans-Italic.ttf")
+		pdf.AddUTF8Font("OpenSans", "b", "OpenSans-Bold.ttf")
+		pdf.AddUTF8Font("OpenSans", "m", "OpenSans-Medium.ttf")
 	}
 	pdf.SetFont(data.FontName, "", data.FontSize)
 	pdf.SetMargins(data.MarginLeft, data.MarginTop, data.MarginRight)

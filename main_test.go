@@ -1,23 +1,41 @@
 package main
 
 import (
+	"SimpleInvoice/config"
+	"SimpleInvoice/pdfHandler"
+	"SimpleInvoice/pdfType"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/rs/zerolog"
 	"image"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/rs/zerolog"
 )
+
+// the handlers of the three routes, generating on a queue with the configured workers and size
+var invoiceRequest, deliveryNodeRequest, attachmentTableRequest http.HandlerFunc
 
 func TestMain(m *testing.M) {
 	logger = zerolog.Nop()
+
+	queue, err := pdfHandler.StartGenerationQueue(config.Queue.Workers, config.Queue.Size)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	invoiceRequest = pdfHandler.ForDocument(queue, &logger, pdfType.NewInvoice)
+	deliveryNodeRequest = pdfHandler.ForDocument(queue, &logger, pdfType.NewDeliveryNode)
+	attachmentTableRequest = pdfHandler.ForDocument(queue, &logger, pdfType.NewTableAttachment)
+
 	os.Exit(m.Run())
 }
 
@@ -134,14 +152,121 @@ func TestLogError_logsMessageVerbatim(t *testing.T) {
 	}
 }
 
+// keepLogger restores the package logger after the test.
+func keepLogger(t *testing.T) {
+	t.Helper()
+
+	previous := logger
+	t.Cleanup(func() { logger = previous })
+}
+
+// logFileName is a log file name with the start time down to the millisecond, e.g. 2026-12-21_15-04-05-123.log.
+var logFileName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.log$`)
+
+func TestInitLogger_writesIntoATimestampedFileInsideTheLogDirectory(t *testing.T) {
+	for _, logDir := range []string{"logs", "logs/", filepath.Join("var", "log", "invoice")} {
+		t.Run(logDir, func(t *testing.T) {
+			keepLogger(t)
+			workingDirectory := t.TempDir()
+			t.Chdir(workingDirectory)
+
+			if err := initLogger(0, logDir); err != nil {
+				t.Fatalf("initLogger() error = %v", err)
+			}
+			logger.Error().Msg("probe line")
+
+			entries, err := os.ReadDir(logDir)
+			if err != nil {
+				t.Fatalf("read log directory: %v", err)
+			}
+			if len(entries) != 1 || !logFileName.MatchString(entries[0].Name()) {
+				t.Fatalf("log directory holds %v, want one file named like 2026-12-21_15-04-05-123.log", entries)
+			}
+			content, err := os.ReadFile(filepath.Join(logDir, entries[0].Name()))
+			if err != nil {
+				t.Fatalf("read log file: %v", err)
+			}
+			if !strings.Contains(string(content), "probe line") {
+				t.Errorf("log file does not contain the logged line: %q", content)
+			}
+			if topLevel, _ := os.ReadDir(workingDirectory); len(topLevel) != 1 {
+				t.Errorf("working directory holds %v, want only the log directory", topLevel)
+			}
+		})
+	}
+}
+
+func TestInitLogger_logDirectoryThatCannotBeCreatedIsAnError(t *testing.T) {
+	keepLogger(t)
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatalf("create file: %v", err)
+	}
+
+	err := initLogger(0, filepath.Join(blocked, "logs"))
+
+	if err == nil || !strings.HasPrefix(err.Error(), "init logger: ") || !strings.Contains(err.Error(), blocked) {
+		t.Errorf("error = %v, want an init logger error naming %s", err, blocked)
+	}
+}
+
+func TestInitLogger_logFileThatCannotBeCreatedIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only directory")
+	}
+	keepLogger(t)
+	readOnly := filepath.Join(t.TempDir(), "logs")
+	if err := os.Mkdir(readOnly, 0o500); err != nil {
+		t.Fatalf("create read-only directory: %v", err)
+	}
+
+	err := initLogger(0, readOnly)
+
+	if err == nil || !strings.HasPrefix(err.Error(), "init logger: open "+readOnly+string(filepath.Separator)) || !errors.Is(err, os.ErrPermission) {
+		t.Errorf("error = %v, want an init logger error opening a file in %s with the permission cause", err, readOnly)
+	}
+}
+
+func TestInitLogger_levelFromTheConfiguredNumber(t *testing.T) {
+	tests := []struct {
+		loggingLevel int
+		want         zerolog.Level
+	}{
+		{loggingLevel: -1, want: zerolog.TraceLevel},
+		{loggingLevel: 0, want: zerolog.DebugLevel},
+		{loggingLevel: 1, want: zerolog.InfoLevel},
+		{loggingLevel: 2, want: zerolog.WarnLevel},
+		{loggingLevel: 3, want: zerolog.ErrorLevel},
+		{loggingLevel: 4, want: zerolog.FatalLevel},
+		{loggingLevel: 5, want: zerolog.PanicLevel},
+		{loggingLevel: 6, want: zerolog.ErrorLevel},
+		{loggingLevel: 7, want: zerolog.ErrorLevel},
+		{loggingLevel: -2, want: zerolog.ErrorLevel},
+		{loggingLevel: 200, want: zerolog.ErrorLevel},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.loggingLevel), func(t *testing.T) {
+			keepLogger(t)
+
+			if err := initLogger(tt.loggingLevel, ""); err != nil {
+				t.Fatalf("initLogger() error = %v", err)
+			}
+
+			if got := logger.GetLevel(); got != tt.want {
+				t.Errorf("level = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // captureLog sends the package logger into a buffer for the duration of the test.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 
+	keepLogger(t)
 	var output bytes.Buffer
-	previous := logger
 	logger = zerolog.New(&output)
-	t.Cleanup(func() { logger = previous })
 
 	return &output
 }
@@ -169,122 +294,6 @@ func withLogo(body map[string]any, logoURL string) map[string]any {
 	return body
 }
 
-func TestExecuteHandler_errorLogNamesRouteAndResponseCarriesCause(t *testing.T) {
-	invoiceWithBrokenLogo := string(toJSON(t, withLogo(readExample(t, "pdfType/pdfInvoiceExample.json"), "http://[::1")))
-
-	tests := []struct {
-		name       string
-		handler    http.HandlerFunc
-		path       string
-		body       string
-		wantStatus int
-		wantBody   string // the start of the response body
-	}{
-		{
-			name:       "invalid table request",
-			handler:    attachmentTableRequest,
-			path:       "/attachment/table",
-			body:       `{"tableHeader":["a","b","c"],"tableData":[],"columnPercentages":[25,25,40]}`,
-			wantStatus: http.StatusBadRequest,
-			wantBody:   "validate table attachment request: sum of columnPercentages must be 100, got 90",
-		},
-		{
-			name:       "invoice generation fails",
-			handler:    invoiceRequest,
-			path:       "/invoice",
-			body:       invoiceWithBrokenLogo,
-			wantStatus: http.StatusInternalServerError,
-			wantBody:   "generate invoice PDF: MimeImageHeader: parse logo URL: ",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			output := captureLog(t)
-			request := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
-			recorder := httptest.NewRecorder()
-
-			tt.handler(recorder, request)
-
-			if recorder.Code != tt.wantStatus {
-				t.Errorf("status = %d, want %d", recorder.Code, tt.wantStatus)
-			}
-			if !strings.HasPrefix(recorder.Body.String(), tt.wantBody) {
-				t.Errorf("response body %q does not start with %q", recorder.Body.String(), tt.wantBody)
-			}
-			wantLog := "POST " + tt.path + ": " + tt.wantBody
-			if !strings.Contains(output.String(), wantLog) {
-				t.Errorf("log output does not contain %q: %s", wantLog, output.String())
-			}
-		})
-	}
-}
-
-func TestExecuteHandler_requestErrorsAnswerWithTheirStatus(t *testing.T) {
-	example := toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))
-	withUnknownField := readExample(t, "pdfType/tableAttachmentExample.json")
-	withUnknownField["logoSvg"] = "https://example.org/logo.png"
-	tooLarge := readExample(t, "pdfType/tableAttachmentExample.json")
-	tooLarge["tableInfo"] = strings.Repeat("x", 2<<20)
-
-	tests := []struct {
-		name        string
-		contentType string
-		body        []byte
-		wantStatus  int
-		wantBody    string // the start of the response body
-	}{
-		{name: "JSON with charset", contentType: "application/json; charset=utf-8", body: example, wantStatus: http.StatusOK, wantBody: "%PDF-"},
-		{name: "no Content-Type", body: example, wantStatus: http.StatusOK, wantBody: "%PDF-"},
-		{name: "form Content-Type", contentType: "application/x-www-form-urlencoded", body: example, wantStatus: http.StatusUnsupportedMediaType, wantBody: `read table attachment request: Content-Type must be application/json, got "application/x-www-form-urlencoded"`},
-		{name: "unknown field", contentType: "application/json", body: toJSON(t, withUnknownField), wantStatus: http.StatusBadRequest, wantBody: `read table attachment request: request body contains unknown field "logoSvg"`},
-		{name: "second JSON object", contentType: "application/json", body: append(append([]byte{}, example...), []byte(" {}")...), wantStatus: http.StatusBadRequest, wantBody: "read table attachment request: request body must only contain a single JSON object"},
-		{name: "empty body", contentType: "application/json", body: nil, wantStatus: http.StatusBadRequest, wantBody: "read table attachment request: request body must not be empty"},
-		{name: "body over 1 MB", contentType: "application/json", body: toJSON(t, tooLarge), wantStatus: http.StatusRequestEntityTooLarge, wantBody: "read table attachment request: request body must not be larger than 1048576 bytes"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodPost, "/attachment/table", bytes.NewReader(tt.body))
-			if tt.contentType != "" {
-				request.Header.Set("Content-Type", tt.contentType)
-			}
-			recorder := httptest.NewRecorder()
-
-			attachmentTableRequest(recorder, request)
-
-			if recorder.Code != tt.wantStatus {
-				t.Errorf("status = %d, want %d, body: %.120q", recorder.Code, tt.wantStatus, recorder.Body.String())
-			}
-			if !strings.HasPrefix(recorder.Body.String(), tt.wantBody) {
-				t.Errorf("response body %.160q does not start with %q", recorder.Body.String(), tt.wantBody)
-			}
-		})
-	}
-}
-
-// failingResponseWriter accepts headers, but every body write fails.
-type failingResponseWriter struct{ header http.Header }
-
-func (w *failingResponseWriter) Header() http.Header        { return w.header }
-func (w *failingResponseWriter) WriteHeader(statusCode int) {}
-func (w *failingResponseWriter) Write([]byte) (int, error) {
-	return 0, errors.New("broken pipe")
-}
-
-func TestExecuteHandler_failedResponseWriteIsLoggedWithRoute(t *testing.T) {
-	output := captureLog(t)
-	body := toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))
-	request := httptest.NewRequest(http.MethodPost, "/attachment/table", bytes.NewReader(body))
-
-	attachmentTableRequest(&failingResponseWriter{header: http.Header{}}, request)
-
-	want := "POST /attachment/table: write PDF response: "
-	if !strings.Contains(output.String(), want) || !strings.Contains(output.String(), "broken pipe") {
-		t.Errorf("log output does not contain %q with the write error: %s", want, output.String())
-	}
-}
-
 func TestExampleRequestsReturnPdf(t *testing.T) {
 	logoURL := localLogoURL(t)
 	tests := []struct {
@@ -310,6 +319,45 @@ func TestExampleRequestsReturnPdf(t *testing.T) {
 			assertPdf(t, recorder)
 			assertPageCount(t, recorder, 1)
 		})
+	}
+}
+
+func TestShowDebugFrames_switchDrawsTheFramesOnEveryPageOfEveryDocumentType(t *testing.T) {
+	logoURL := localLogoURL(t)
+	multiPageTable := readExample(t, "pdfType/tableAttachmentExample.json")
+	multiPageTable["tableData"] = rows(80, 3)
+
+	documents := []struct {
+		name    string
+		handler http.HandlerFunc
+		body    map[string]any
+	}{
+		{name: "invoice", handler: invoiceRequest, body: withLogo(readExample(t, "pdfType/pdfInvoiceExample.json"), logoURL)},
+		{name: "delivery note", handler: deliveryNodeRequest, body: withLogo(readExample(t, "pdfType/pdfDeliveryNoteExample.json"), logoURL)},
+		{name: "table attachment over several pages", handler: attachmentTableRequest, body: multiPageTable},
+	}
+
+	for _, switchedOn := range []bool{true, false} {
+		for _, document := range documents {
+			t.Run(fmt.Sprintf("%s, frames %t", document.name, switchedOn), func(t *testing.T) {
+				previous := config.Pdf.ShowDebugFrames
+				config.Pdf.ShowDebugFrames = switchedOn
+				t.Cleanup(func() { config.Pdf.ShowDebugFrames = previous })
+				output := captureLog(t)
+
+				recorder := post(t, document.handler, toJSON(t, document.body))
+
+				assertPdf(t, recorder)
+				pages := len(pageObject.FindAll(recorder.Body.Bytes(), -1))
+				wantFrames := 0
+				if switchedOn {
+					wantFrames = pages
+				}
+				if frames := strings.Count(output.String(), "show debug frames"); frames != wantFrames {
+					t.Errorf("debug frames drawn %d times on %d pages, want %d", frames, pages, wantFrames)
+				}
+			})
+		}
 	}
 }
 

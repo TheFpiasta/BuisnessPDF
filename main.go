@@ -1,92 +1,96 @@
 package main
 
 import (
+	"SimpleInvoice/config"
+	"SimpleInvoice/pdfHandler"
 	"SimpleInvoice/pdfType"
-	"errors"
 	"fmt"
-	"github.com/rs/zerolog"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/rs/zerolog"
 )
 
 var logger zerolog.Logger
 
-func invoiceRequest(w http.ResponseWriter, r *http.Request) {
-	h := pdfType.NewInvoice(&logger)
-	executeHandler(h, w, r)
+// setupServerMux routes the document endpoints to their PDF handlers, which generate on queue;
+// every other path is answered 404.
+func setupServerMux(queue *pdfHandler.GenerationQueue) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/invoice", pdfHandler.ForDocument(queue, &logger, pdfType.NewInvoice))
+	mux.Handle("/delivery-node", pdfHandler.ForDocument(queue, &logger, pdfType.NewDeliveryNode))
+	mux.Handle("/attachment/table", pdfHandler.ForDocument(queue, &logger, pdfType.NewTableAttachment))
+
+	return mux
 }
 
-func deliveryNodeRequest(w http.ResponseWriter, r *http.Request) {
-	h := pdfType.NewDeliveryNode(&logger)
-	executeHandler(h, w, r)
+// setupServer returns the server for handler with the configured timeouts.
+func setupServer(handler http.Handler) *http.Server {
+	settings := config.Server
+
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: settings.ReadHeaderTimeout,
+		ReadTimeout:       settings.ReadTimeout,
+		WriteTimeout:      settings.WriteTimeout,
+		IdleTimeout:       settings.IdleTimeout,
+	}
 }
 
-func attachmentTableRequest(w http.ResponseWriter, r *http.Request) {
-	h := pdfType.NewTableAttachment(&logger)
-	executeHandler(h, w, r)
-}
+// startListening listens on address and logs the address the server really listens on.
+func startListening(address string) (net.Listener, error) {
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", address, err)
+	}
 
-func handleRequests() {
-	http.HandleFunc("/invoice", invoiceRequest)
-	http.HandleFunc("/delivery-node", deliveryNodeRequest)
-	http.HandleFunc("/attachment/table", attachmentTableRequest)
-	logger.Debug().Msg("start server on localhost:10000")
-	log.Fatal(http.ListenAndServe(":10000", nil))
+	logger.Debug().Msgf("start server on %s", listener.Addr())
+
+	return listener, nil
 }
 
 func main() {
-
-	const loggingLevel = 0
-	const logDir = ""
-	const openBrowserOnStartup = false
-
-	err := initLogger(loggingLevel, logDir)
+	err := initLogger(config.Logging.Level, config.Logging.Directory)
 	if err != nil {
 		log.Fatal(err.Error())
 	}
 
-	if openBrowserOnStartup {
-		go openBrowser("http://localhost:10000/")
+	queue, err := pdfHandler.StartGenerationQueue(config.Queue.Workers, config.Queue.Size)
+	if err != nil {
+		log.Fatal(err.Error())
 	}
 
-	handleRequests()
+	listener, err := startListening(config.Server.ListenAddress)
+	if err != nil {
+		log.Fatal(err.Error())
+	}
+
+	if config.Server.OpenBrowserOnStartup {
+		go openBrowser(browserURL(listener.Addr()))
+	}
+
+	log.Fatal(setupServer(setupServerMux(queue)).Serve(listener))
 }
 
-func executeHandler(handler pdfType.PdfType, w http.ResponseWriter, r *http.Request) {
-	err := handler.SetDataFromRequest(r)
-	if err != nil {
-		logError(fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, err))
-
-		status := http.StatusBadRequest
-		var requestError *pdfType.RequestError
-		if errors.As(err, &requestError) {
-			status = requestError.Status
-		}
-		http.Error(w, err.Error(), status)
-		return
+// browserURL is the URL of the server listening on address, with localhost for an address on every interface.
+func browserURL(address net.Addr) string {
+	host, port, _ := net.SplitHostPort(address.String())
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		host = "localhost"
 	}
 
-	pdf, err := handler.GeneratePDF()
-	if err != nil {
-		logError(fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, err))
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	err = pdf.Output(w)
-	if err != nil {
-		logError(fmt.Errorf("%s %s: write PDF response: %w", r.Method, r.URL.Path, err))
-	}
+	return "http://" + net.JoinHostPort(host, port) + "/"
 }
 
+// openBrowser opens url in the default browser. A failure is logged; the server keeps running.
 func openBrowser(url string) {
 	var err error
-
-	time.Sleep(1 * time.Second)
 
 	switch runtime.GOOS {
 	case "linux":
@@ -99,47 +103,35 @@ func openBrowser(url string) {
 		err = fmt.Errorf("unsupported platform %s", runtime.GOOS)
 	}
 	if err != nil {
-		log.Fatal(fmt.Errorf("open browser on %s: %w", url, err))
+		logError(fmt.Errorf("open browser on %s: %w", url, err))
 	}
 }
 
+// initLogger sets up the package logger. loggingLevel is a zerolog level number from -1 (trace) to 5 (panic),
+// any other value logs from error on. An empty logDir logs to the console, otherwise into a new file in logDir.
 func initLogger(loggingLevel int, logDir string) (err error) {
-	var logLevel zerolog.Level
-
-	switch loggingLevel {
-	case -1:
-		logLevel = zerolog.TraceLevel
-	case 0:
-		logLevel = zerolog.DebugLevel
-	case 1:
-		logLevel = zerolog.InfoLevel
-	case 2:
-		logLevel = zerolog.WarnLevel
-	case 3:
-		logLevel = zerolog.ErrorLevel
-	case 4:
-		logLevel = zerolog.FatalLevel
-	case 5:
-		logLevel = zerolog.PanicLevel
-	default:
-		logLevel = zerolog.ErrorLevel
+	logLevel := zerolog.ErrorLevel
+	if loggingLevel >= int(zerolog.TraceLevel) && loggingLevel <= int(zerolog.PanicLevel) {
+		logLevel = zerolog.Level(loggingLevel)
 	}
 
 	if logDir == "" {
 		logger = zerolog.New(zerolog.ConsoleWriter{Out: os.Stdout}).Level(logLevel).With().Timestamp().Logger()
 	} else {
-		logName := fmt.Sprintf("%s%s.log", logDir, time.Now().Format("2006-01-02_15-04-05_1111"))
-		mainLogFile, err := os.OpenFile(logName, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+		err = os.MkdirAll(logDir, os.ModePerm)
+		if err != nil {
+			return fmt.Errorf("init logger: %w", err)
+		}
 
+		now := time.Now()
+		logName := filepath.Join(logDir, fmt.Sprintf("%s-%03d.log", now.Format("2006-01-02_15-04-05"), now.Nanosecond()/int(time.Millisecond)))
+		var mainLogFile *os.File
+		mainLogFile, err = os.OpenFile(logName, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 		if err != nil {
 			return fmt.Errorf("init logger: %w", err)
 		}
 
 		logger = zerolog.New(mainLogFile).Level(logLevel).With().Timestamp().Logger()
-		err = os.MkdirAll(logDir, os.ModePerm)
-		if err != nil {
-			return fmt.Errorf("init logger: %w", err)
-		}
 	}
 
 	return nil

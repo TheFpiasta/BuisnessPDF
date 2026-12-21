@@ -8,11 +8,15 @@ To run the Invoice PDF Creator API, follow these steps:
 1. Install Go Version 1.27.5 or newer from the official webpage [https://go.dev/](https://go.dev/)
 2. Clone the repository to your local machine. ```git clone https://github.com/TheFpiasta/SimpleInvoice.git```
 3. Run ``go run main.go`` in the terminal from the root directory of the project.
-4. The server should start running on [http://localhost:10000](http://localhost:10000).
+4. The server listens on the listen address from [config/config.go](config/config.go), by default port 10000 on every interface, and serves the endpoints below, for example `http://localhost:10000/invoice`.
+
+## Configuration
+
+All settings (listen address, server timeouts, generation workers and queue size, request body limit, font directory, DIN 5008 debug frames, log level and directory, browser start) are in [config/config.go](config/config.go); [config/types.go](config/types.go) says what each one means.
 
 ## Endpoints
 
-Once the application is running, send a POST request with one JSON object as body (Content-Type `application/json`, at most 1 MB) to one of these endpoints:
+Once the application is running, send a POST request with one JSON object as body (Content-Type `application/json`, at most 1 MB by default) to one of these endpoints:
 
 | API endpoint      | Description                    | JSON body                                                                                               |
 |-------------------|--------------------------------|---------------------------------------------------------------------------------------------------------|
@@ -20,7 +24,7 @@ Once the application is running, send a POST request with one JSON object as bod
 | /delivery-node    | to generate a delivery node    | [template](pdfType/pdfDeliveryNoteTemplate.json) <br/> [example](pdfType/pdfDeliveryNoteExample.json)   |
 | /attachment/table | to generate a table attachment | [template](pdfType/tableAttachmentTemplate.json) <br/> [example](pdfType/tableAttachmentExample.json)   |
 
-The API returns the PDF, or the error message as plain text with status 400 for an invalid request (for example an unknown, missing or wrong field), 413 for a body over 1 MB, 415 for another Content-Type and 500 if the PDF cannot be generated.
+The API returns the PDF, or the error message as plain text with status 400 for an invalid request (for example an unknown, missing or wrong field), 413 for a body over the limit, 415 for another Content-Type, 500 if the PDF cannot be generated and 503 if the server is busy (every worker busy and the queue full). A request with another method than POST is answered 404.
 
 ## Customization
 

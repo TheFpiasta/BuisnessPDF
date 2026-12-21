@@ -1,0 +1,369 @@
+package pdfHandler
+
+import (
+	"SimpleInvoice/pdfType"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"codeberg.org/go-pdf/fpdf"
+	"github.com/rs/zerolog"
+)
+
+func TestMain(m *testing.M) {
+	// the example requests and the font files live in the repository root
+	if err := os.Chdir(".."); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+
+	os.Exit(m.Run())
+}
+
+// testHandler returns the handler for the document newDocument creates, generating on its own queue,
+// and the buffer its log goes into.
+func testHandler[T pdfType.PdfType](t *testing.T, queue *GenerationQueue, newDocument func(logger *zerolog.Logger) T) (http.HandlerFunc, *bytes.Buffer) {
+	t.Helper()
+
+	var output bytes.Buffer
+	logger := zerolog.New(&output)
+
+	return ForDocument(queue, &logger, newDocument), &output
+}
+
+func readExample(t *testing.T, path string) map[string]any {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+
+	return body
+}
+
+func toJSON(t *testing.T, body map[string]any) []byte {
+	t.Helper()
+
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal request body: %v", err)
+	}
+
+	return raw
+}
+
+func post(t *testing.T, handler http.HandlerFunc, body []byte) *httptest.ResponseRecorder {
+	t.Helper()
+
+	request := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	recorder := httptest.NewRecorder()
+	handler(recorder, request)
+
+	return recorder
+}
+
+func assertPdf(t *testing.T, recorder *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	if !bytes.HasPrefix(recorder.Body.Bytes(), []byte("%PDF-")) {
+		t.Fatalf("response is not a PDF, body: %.40q", recorder.Body.String())
+	}
+}
+
+func TestExecuteHandler_errorLogNamesRouteAndResponseCarriesCause(t *testing.T) {
+	invoiceWithBrokenLogo := readExample(t, "pdfType/pdfInvoiceExample.json")
+	invoiceWithBrokenLogo["senderInfo"].(map[string]any)["mimeLogoUrl"] = "http://[::1"
+
+	tests := []struct {
+		name       string
+		handler    func(t *testing.T) (http.HandlerFunc, *bytes.Buffer)
+		path       string
+		body       string
+		wantStatus int
+		wantBody   string // the start of the response body
+	}{
+		{
+			name: "invalid table request",
+			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
+				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewTableAttachment)
+			},
+			path:       "/attachment/table",
+			body:       `{"tableHeader":["a","b","c"],"tableData":[],"columnPercentages":[25,25,40]}`,
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "validate table attachment request: sum of columnPercentages must be 100, got 90",
+		},
+		{
+			name: "invoice generation fails",
+			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
+				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewInvoice)
+			},
+			path:       "/invoice",
+			body:       string(toJSON(t, invoiceWithBrokenLogo)),
+			wantStatus: http.StatusInternalServerError,
+			wantBody:   "generate invoice PDF: MimeImageHeader: parse logo URL: ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, output := tt.handler(t)
+			request := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+			recorder := httptest.NewRecorder()
+
+			handler(recorder, request)
+
+			if recorder.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", recorder.Code, tt.wantStatus)
+			}
+			if !strings.HasPrefix(recorder.Body.String(), tt.wantBody) {
+				t.Errorf("response body %q does not start with %q", recorder.Body.String(), tt.wantBody)
+			}
+			wantLog := "POST " + tt.path + ": " + tt.wantBody
+			if !strings.Contains(output.String(), wantLog) {
+				t.Errorf("log output does not contain %q: %s", wantLog, output.String())
+			}
+		})
+	}
+}
+
+func TestExecuteHandler_requestErrorsAnswerWithTheirStatus(t *testing.T) {
+	example := toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))
+	withUnknownField := readExample(t, "pdfType/tableAttachmentExample.json")
+	withUnknownField["logoSvg"] = "https://example.org/logo.png"
+	tooLarge := readExample(t, "pdfType/tableAttachmentExample.json")
+	tooLarge["tableInfo"] = strings.Repeat("x", 2<<20)
+	handler, _ := testHandler(t, newTestQueue(t, 1, 1), pdfType.NewTableAttachment)
+
+	tests := []struct {
+		name        string
+		contentType string
+		body        []byte
+		wantStatus  int
+		wantBody    string // the start of the response body
+	}{
+		{name: "JSON with charset", contentType: "application/json; charset=utf-8", body: example, wantStatus: http.StatusOK, wantBody: "%PDF-"},
+		{name: "no Content-Type", body: example, wantStatus: http.StatusOK, wantBody: "%PDF-"},
+		{name: "form Content-Type", contentType: "application/x-www-form-urlencoded", body: example, wantStatus: http.StatusUnsupportedMediaType, wantBody: `read table attachment request: Content-Type must be application/json, got "application/x-www-form-urlencoded"`},
+		{name: "unknown field", contentType: "application/json", body: toJSON(t, withUnknownField), wantStatus: http.StatusBadRequest, wantBody: `read table attachment request: request body contains unknown field "logoSvg"`},
+		{name: "second JSON object", contentType: "application/json", body: append(append([]byte{}, example...), []byte(" {}")...), wantStatus: http.StatusBadRequest, wantBody: "read table attachment request: request body must only contain a single JSON object"},
+		{name: "empty body", contentType: "application/json", body: nil, wantStatus: http.StatusBadRequest, wantBody: "read table attachment request: request body must not be empty"},
+		{name: "body over 1 MB", contentType: "application/json", body: toJSON(t, tooLarge), wantStatus: http.StatusRequestEntityTooLarge, wantBody: "read table attachment request: request body must not be larger than 1048576 bytes"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/attachment/table", bytes.NewReader(tt.body))
+			if tt.contentType != "" {
+				request.Header.Set("Content-Type", tt.contentType)
+			}
+			recorder := httptest.NewRecorder()
+
+			handler(recorder, request)
+
+			if recorder.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d, body: %.120q", recorder.Code, tt.wantStatus, recorder.Body.String())
+			}
+			if !strings.HasPrefix(recorder.Body.String(), tt.wantBody) {
+				t.Errorf("response body %.160q does not start with %q", recorder.Body.String(), tt.wantBody)
+			}
+		})
+	}
+}
+
+// failingResponseWriter accepts headers, but every body write fails.
+type failingResponseWriter struct{ header http.Header }
+
+func (w *failingResponseWriter) Header() http.Header        { return w.header }
+func (w *failingResponseWriter) WriteHeader(statusCode int) {}
+func (w *failingResponseWriter) Write([]byte) (int, error) {
+	return 0, errors.New("broken pipe")
+}
+
+func TestExecuteHandler_failedResponseWriteIsLoggedWithRoute(t *testing.T) {
+	handler, output := testHandler(t, newTestQueue(t, 1, 1), pdfType.NewTableAttachment)
+	body := toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))
+	request := httptest.NewRequest(http.MethodPost, "/attachment/table", bytes.NewReader(body))
+
+	handler(&failingResponseWriter{header: http.Header{}}, request)
+
+	want := "POST /attachment/table: write PDF response: "
+	if !strings.Contains(output.String(), want) || !strings.Contains(output.String(), "broken pipe") {
+		t.Errorf("log output does not contain %q with the write error: %s", want, output.String())
+	}
+}
+
+// countingDocument is a table attachment that counts its generations.
+type countingDocument struct {
+	*pdfType.TableAttachment
+	generations *atomic.Int32
+}
+
+func (d countingDocument) GeneratePDF() (*fpdf.Fpdf, error) {
+	d.generations.Add(1)
+	return d.TableAttachment.GeneratePDF()
+}
+
+// panickingDocument is a table attachment whose generation panics.
+type panickingDocument struct{ *pdfType.TableAttachment }
+
+func (panickingDocument) GeneratePDF() (*fpdf.Fpdf, error) { panic("layout index out of range") }
+
+// unfinishedDocument is a table attachment whose PDF leaves a transformation open, which the PDF library refuses to serialize.
+type unfinishedDocument struct{ *pdfType.TableAttachment }
+
+func (d unfinishedDocument) GeneratePDF() (*fpdf.Fpdf, error) {
+	pdf, err := d.TableAttachment.GeneratePDF()
+	if err == nil {
+		pdf.TransformBegin()
+	}
+	return pdf, err
+}
+
+func TestForDocument_fullQueueIsAnsweredBusyAndTheRequestIsNotGenerated(t *testing.T) {
+	queue := newTestQueue(t, 1, 1)
+	release := blockWorkers(t, queue, 1)
+	if !queue.tryAdd(func() {}) {
+		t.Fatalf("the queue did not accept the job that fills it")
+	}
+	var generations atomic.Int32
+	handler, output := testHandler(t, queue, func(logger *zerolog.Logger) countingDocument {
+		return countingDocument{TableAttachment: pdfType.NewTableAttachment(logger), generations: &generations}
+	})
+	request := httptest.NewRequest(http.MethodPost, "/attachment/table", bytes.NewReader(toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))))
+	recorder := httptest.NewRecorder()
+
+	handler(recorder, request)
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+	if want := "server is busy, try again later"; strings.TrimSpace(recorder.Body.String()) != want {
+		t.Errorf("body = %q, want %q", recorder.Body.String(), want)
+	}
+	if want := "POST /attachment/table: generation queue is full"; !strings.Contains(output.String(), want) {
+		t.Errorf("log output does not contain %q: %s", want, output.String())
+	}
+
+	release()
+	time.Sleep(50 * time.Millisecond) // a wrongly queued request would be generated now
+	if got := generations.Load(); got != 0 {
+		t.Errorf("rejected request was generated %d times", got)
+	}
+
+	assertPdf(t, post(t, handler, toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))))
+}
+
+func TestForDocument_requestWhoseClientLeftWhileWaitingIsNotGenerated(t *testing.T) {
+	queue := newTestQueue(t, 1, 1)
+	release := blockWorkers(t, queue, 1)
+	var generations atomic.Int32
+	handler, output := testHandler(t, queue, func(logger *zerolog.Logger) countingDocument {
+		return countingDocument{TableAttachment: pdfType.NewTableAttachment(logger), generations: &generations}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/attachment/table", bytes.NewReader(toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))))
+	recorder := httptest.NewRecorder()
+
+	answered := make(chan struct{})
+	go func() {
+		handler(recorder, request)
+		close(answered)
+	}()
+	time.Sleep(50 * time.Millisecond) // the request is decoded and waits in the queue
+	cancel()
+	release()
+
+	select {
+	case <-answered:
+	case <-time.After(waitTimeout):
+		t.Fatalf("handler did not return after the client left")
+	}
+	if got := generations.Load(); got != 0 {
+		t.Errorf("request of a client that left was generated %d times", got)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Errorf("response body = %.40q, want nothing written for a client that left", recorder.Body.String())
+	}
+	if want := "POST /attachment/table: client left before the PDF was generated: context canceled"; !strings.Contains(output.String(), want) {
+		t.Errorf("log output does not contain %q: %s", want, output.String())
+	}
+}
+
+func TestForDocument_pdfThatCannotBeSerializedIsAnsweredWithAnError(t *testing.T) {
+	handler, output := testHandler(t, newTestQueue(t, 1, 1), func(logger *zerolog.Logger) unfinishedDocument {
+		return unfinishedDocument{pdfType.NewTableAttachment(logger)}
+	})
+
+	recorder := post(t, handler, toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json")))
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	if bytes.HasPrefix(recorder.Body.Bytes(), []byte("%PDF-")) {
+		t.Errorf("response is a PDF, want the error message")
+	}
+	if want := "POST /: serialize PDF: transformation procedure must be explicitly ended"; !strings.Contains(output.String(), want) {
+		t.Errorf("log output does not contain %q: %s", want, output.String())
+	}
+}
+
+func TestForDocument_panickingGenerationIsAnsweredWithAnErrorAndTheWorkerKeepsWorking(t *testing.T) {
+	queue := newTestQueue(t, 1, 1)
+	panicking, output := testHandler(t, queue, func(logger *zerolog.Logger) panickingDocument {
+		return panickingDocument{pdfType.NewTableAttachment(logger)}
+	})
+	working, _ := testHandler(t, queue, pdfType.NewTableAttachment)
+	body := toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))
+
+	recorder := post(t, panicking, body)
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	if want := "POST /: generate PDF: panic: layout index out of range"; !strings.Contains(output.String(), want) {
+		t.Errorf("log output does not contain %q: %s", want, output.String())
+	}
+	assertPdf(t, post(t, working, body))
+}
+
+func TestForDocument_otherMethodsAreAnsweredNotFoundWithoutReadingTheRequest(t *testing.T) {
+	var generations atomic.Int32
+	handler, output := testHandler(t, newTestQueue(t, 1, 1), func(logger *zerolog.Logger) countingDocument {
+		return countingDocument{TableAttachment: pdfType.NewTableAttachment(logger), generations: &generations}
+	})
+	body := toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json"))
+
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		recorder := httptest.NewRecorder()
+		handler(recorder, httptest.NewRequest(method, "/attachment/table", bytes.NewReader(body)))
+
+		if recorder.Code != http.StatusNotFound {
+			t.Errorf("%s status = %d, want %d", method, recorder.Code, http.StatusNotFound)
+		}
+	}
+	if got := generations.Load(); got != 0 {
+		t.Errorf("requests with other methods were generated %d times", got)
+	}
+	if output.Len() != 0 {
+		t.Errorf("requests with other methods were logged: %s", output.String())
+	}
+}

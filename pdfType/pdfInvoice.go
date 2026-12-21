@@ -1,15 +1,17 @@
 package pdfType
 
 import (
+	"SimpleInvoice/config"
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
-	"codeberg.org/go-pdf/fpdf"
 	"errors"
 	"fmt"
-	"github.com/rs/zerolog"
 	"io"
 	"net/http"
 	"strconv"
+
+	"codeberg.org/go-pdf/fpdf"
+	"github.com/rs/zerolog"
 )
 
 type Invoice struct {
@@ -160,6 +162,9 @@ func (i *Invoice) GeneratePDF() (*fpdf.Fpdf, error) {
 		i.logger,
 		func() {
 			i.printHeader()
+			if config.Pdf.ShowDebugFrames {
+				din5008a.ShowDebugFrame(i.pdfGen, i.logger)
+			}
 		},
 		func(isLastPage bool) {
 			i.printFooter()

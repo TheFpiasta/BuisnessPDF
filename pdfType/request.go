@@ -1,6 +1,7 @@
 package pdfType
 
 import (
+	"SimpleInvoice/config"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +10,6 @@ import (
 	"net/http"
 	"strings"
 )
-
-// maxRequestBodyBytes is the largest accepted request body: 1 MB.
-const maxRequestBodyBytes = 1 << 20
 
 // RequestError is an error in the request a client sent. Status is the HTTP status code to answer it with.
 type RequestError struct {
@@ -28,7 +26,7 @@ func (e *RequestError) Unwrap() error {
 }
 
 // decodeJSONRequest decodes the request body, which must be exactly one JSON object, into target.
-// A request with a Content-Type other than application/json, a body larger than maxRequestBodyBytes,
+// A request with a Content-Type other than application/json, a body larger than the configured limit,
 // fields target does not have or data after the JSON object is rejected with a RequestError.
 func decodeJSONRequest(request *http.Request, target any) error {
 	if contentType := request.Header.Get("Content-Type"); contentType != "" {
@@ -38,7 +36,7 @@ func decodeJSONRequest(request *http.Request, target any) error {
 		}
 	}
 
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, maxRequestBodyBytes))
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, config.Request.MaxBodyBytes))
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(target); err != nil {

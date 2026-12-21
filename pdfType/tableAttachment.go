@@ -1,13 +1,15 @@
 package pdfType
 
 import (
+	"SimpleInvoice/config"
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
-	"codeberg.org/go-pdf/fpdf"
 	"fmt"
-	"github.com/rs/zerolog"
 	"io"
 	"net/http"
+
+	"codeberg.org/go-pdf/fpdf"
+	"github.com/rs/zerolog"
 )
 
 type TableAttachment struct {
@@ -81,7 +83,9 @@ func (t *TableAttachment) GeneratePDF() (*fpdf.Fpdf, error) {
 		false,
 		t.logger,
 		func() {
-
+			if config.Pdf.ShowDebugFrames {
+				din5008a.ShowDebugFrame(t.pdfGen, t.logger)
+			}
 		},
 		func(isLastPage bool) {
 

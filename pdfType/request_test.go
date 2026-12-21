@@ -1,6 +1,7 @@
 package pdfType
 
 import (
+	"SimpleInvoice/config"
 	"encoding/json"
 	"errors"
 	"io"
@@ -76,7 +77,7 @@ func TestDecodeJSONRequest_rejectsWithStatusAndMessage(t *testing.T) {
 		{name: "empty body", body: strings.NewReader(""), wantStatus: http.StatusBadRequest, wantMessage: "request body must not be empty"},
 		{name: "second JSON object", body: strings.NewReader(`{"name":"a"} {"name":"b"}`), wantStatus: http.StatusBadRequest, wantMessage: "request body must only contain a single JSON object"},
 		{name: "text after the JSON object", body: strings.NewReader(`{"name":"a"} trailing`), wantStatus: http.StatusBadRequest, wantMessage: "request body must only contain a single JSON object"},
-		{name: "body one byte over 1 MB", body: strings.NewReader(`{"name":"` + strings.Repeat("a", maxRequestBodyBytes) + `"}`), wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body must not be larger than 1048576 bytes",
+		{name: "body one byte over 1 MB", body: strings.NewReader(`{"name":"` + strings.Repeat("a", int(config.Request.MaxBodyBytes)) + `"}`), wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body must not be larger than 1048576 bytes",
 			wantCause: func(err error) bool { var e *http.MaxBytesError; return errors.As(err, &e) }},
 		{name: "body cannot be read", body: failingReader{}, wantStatus: http.StatusInternalServerError, wantMessage: "read request body: connection reset by peer"},
 	}
@@ -110,7 +111,7 @@ func TestDecodeJSONRequest_rejectsWithStatusAndMessage(t *testing.T) {
 
 func TestDecodeJSONRequest_bodyOfExactly1MBIsAccepted(t *testing.T) {
 	prefix, suffix := `{"name":"`, `"}`
-	body := prefix + strings.Repeat("a", maxRequestBodyBytes-len(prefix)-len(suffix)) + suffix
+	body := prefix + strings.Repeat("a", int(config.Request.MaxBodyBytes)-len(prefix)-len(suffix)) + suffix
 	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	var got decodeTarget
 
@@ -119,6 +120,36 @@ func TestDecodeJSONRequest_bodyOfExactly1MBIsAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeJSONRequest() error = %v for a body of %d bytes", err, len(body))
 	}
+}
+
+func TestDecodeJSONRequest_bodyLimitComesFromConfig(t *testing.T) {
+	previous := config.Request.MaxBodyBytes
+	config.Request.MaxBodyBytes = 16
+	t.Cleanup(func() { config.Request.MaxBodyBytes = previous })
+
+	t.Run("body of exactly the limit", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"abcde"}`)) // 16 bytes
+		var got decodeTarget
+
+		if err := decodeJSONRequest(request, &got); err != nil {
+			t.Fatalf("decodeJSONRequest() error = %v for a body of 16 bytes", err)
+		}
+	})
+
+	t.Run("body one byte over the limit", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"abcdef"}`)) // 17 bytes
+		var got decodeTarget
+
+		err := decodeJSONRequest(request, &got)
+
+		var requestError *RequestError
+		if !errors.As(err, &requestError) || requestError.Status != http.StatusRequestEntityTooLarge {
+			t.Fatalf("error = %v, want a RequestError with status %d", err, http.StatusRequestEntityTooLarge)
+		}
+		if want := "request body must not be larger than 16 bytes"; !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("error %q does not start with %q", err.Error(), want)
+		}
+	})
 }
 
 func TestTemplatesAndExamples_matchTheRequest(t *testing.T) {
