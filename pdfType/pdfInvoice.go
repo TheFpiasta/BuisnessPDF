@@ -6,7 +6,6 @@ import (
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 
@@ -71,25 +70,7 @@ func NewInvoice(logger *zerolog.Logger) *Invoice {
 }
 
 func (i *Invoice) SetDataFromRequest(request *http.Request) (err error) {
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			i.LogError(fmt.Errorf("close invoice request body: %w", err))
-		}
-	}(request.Body)
-
-	err = decodeJSONRequest(request, &i.data)
-	if err != nil {
-		return fmt.Errorf("read invoice request: %w", err)
-	}
-
-	err = i.validateData()
-	if err != nil {
-		i.data = invoiceRequestData{}
-		return fmt.Errorf("validate invoice request: %w", err)
-	}
-
-	return nil
+	return readRequest(request, i.logger, "invoice", &i.data, i.validateData)
 }
 
 // maxCustomMetaData is the number of custom info lines that fit into the DIN 5008 info block next to its 3 fixed lines.
@@ -136,10 +117,6 @@ func (i *Invoice) validateData() (err error) {
 	}
 
 	return nil
-}
-
-func (i *Invoice) LogError(err error) {
-	i.logger.Error().Msg(err.Error())
 }
 
 func (i *Invoice) GeneratePDF() (*fpdf.Fpdf, error) {

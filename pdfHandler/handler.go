@@ -24,18 +24,22 @@ func ForDocument[T pdfType.PdfType](queue *GenerationQueue, logger *zerolog.Logg
 	}
 }
 
+// generationFailedMessage is the whole answer to every server fault; the cause only goes to the log.
+const generationFailedMessage = "the PDF could not be generated"
+
 // executeHandler reads the request into handler, generates the PDF on queue and writes it as the response.
 func executeHandler(handler pdfType.PdfType, queue *GenerationQueue, logger *zerolog.Logger, w http.ResponseWriter, r *http.Request) {
 	err := handler.SetDataFromRequest(r)
 	if err != nil {
-		logError(logger, fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, err))
+		logRequest(logger.Error(), r, "%v", err)
 
-		status := http.StatusBadRequest
+		// only a RequestError carries a text for the client; any other error is a server fault
 		var requestError *pdfType.RequestError
 		if errors.As(err, &requestError) {
-			status = requestError.Status
+			http.Error(w, requestError.ClientMessage, requestError.Status)
+			return
 		}
-		http.Error(w, err.Error(), status)
+		http.Error(w, generationFailedMessage, http.StatusInternalServerError)
 		return
 	}
 
@@ -57,25 +61,25 @@ func executeHandler(handler pdfType.PdfType, queue *GenerationQueue, logger *zer
 	}
 
 	if !queue.tryAdd(job) {
-		logger.Warn().Msgf("%s %s: generation queue is full, answered %d", r.Method, r.URL.Path, http.StatusServiceUnavailable)
+		logRequest(logger.Warn(), r, "generation queue is full, answered %d", http.StatusServiceUnavailable)
 		http.Error(w, "server is busy, try again later", http.StatusServiceUnavailable)
 		return
 	}
 	<-done
 
 	if clientLeft != nil {
-		logger.Warn().Msgf("%s %s: client left before the PDF was generated: %v", r.Method, r.URL.Path, clientLeft)
+		logRequest(logger.Warn(), r, "client left before the PDF was generated: %v", clientLeft)
 		return
 	}
 	if err != nil {
-		logError(logger, fmt.Errorf("%s %s: %w", r.Method, r.URL.Path, err))
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		logRequest(logger.Error(), r, "%v", err)
+		http.Error(w, generationFailedMessage, http.StatusInternalServerError)
 		return
 	}
 
 	err = pdf.Output(w)
 	if err != nil {
-		logError(logger, fmt.Errorf("%s %s: write PDF response: %w", r.Method, r.URL.Path, err))
+		logRequest(logger.Error(), r, "write PDF response: %v", err)
 	}
 }
 
@@ -94,6 +98,7 @@ func generatePDF(handler pdfType.PdfType) (*fpdf.Fpdf, error) {
 	return pdf, nil
 }
 
-func logError(logger *zerolog.Logger, err error) {
-	logger.Error().Msg(err.Error())
+// logRequest logs the message formatted from format and args on event, prefixed with the method and path of request r.
+func logRequest(event *zerolog.Event, r *http.Request, format string, args ...any) {
+	event.Msgf("%s %s: %s", r.Method, r.URL.Path, fmt.Sprintf(format, args...))
 }

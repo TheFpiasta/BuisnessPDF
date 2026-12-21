@@ -24,7 +24,7 @@ Once the application is running, send a POST request with one JSON object as bod
 | /delivery-node    | to generate a delivery node    | [template](pdfType/pdfDeliveryNoteTemplate.json) <br/> [example](pdfType/pdfDeliveryNoteExample.json)   |
 | /attachment/table | to generate a table attachment | [template](pdfType/tableAttachmentTemplate.json) <br/> [example](pdfType/tableAttachmentExample.json)   |
 
-The API returns the PDF, or the error message as plain text with status 400 for an invalid request (for example an unknown, missing or wrong field), 413 for a body over the limit, 415 for another Content-Type, 500 if the PDF cannot be generated and 503 if the server is busy (every worker busy and the queue full). A request with another method than POST is answered 404.
+The API returns the PDF, or an error message as plain text: 400 for an invalid request (for example an unknown, missing or wrong field) and for a request body that cannot be read, 413 for a body over the limit, 415 for another Content-Type, 500 with the message "the PDF could not be generated" if generation fails (the cause is only logged) and 503 if the server is busy (every worker busy and the queue full). A request with another method than POST is answered 404.
 
 ## Customization
 

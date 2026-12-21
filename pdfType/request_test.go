@@ -22,6 +22,12 @@ type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
 
+// jsonBodyOfSize returns a body of exactly size bytes that is one valid decodeTarget object.
+func jsonBodyOfSize(size int64) string {
+	prefix, suffix := `{"name":"`, `"}`
+	return prefix + strings.Repeat("a", int(size)-len(prefix)-len(suffix)) + suffix
+}
+
 func TestDecodeJSONRequest_acceptsOneJSONObject(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -56,30 +62,36 @@ func TestDecodeJSONRequest_acceptsOneJSONObject(t *testing.T) {
 	}
 }
 
-func TestDecodeJSONRequest_rejectsWithStatusAndMessage(t *testing.T) {
+func TestDecodeJSONRequest_rejectsWithStatusAndClientMessage(t *testing.T) {
 	tests := []struct {
-		name        string
-		contentType string
-		body        io.Reader
-		wantStatus  int
-		wantMessage string // the start of the error message
-		wantCause   func(err error) bool
+		name              string
+		contentType       string
+		body              io.Reader
+		wantStatus        int
+		wantClientMessage string
+		wantCause         func(err error) bool
 	}{
-		{name: "form Content-Type", contentType: "application/x-www-form-urlencoded", body: strings.NewReader(`{"name":"a"}`), wantStatus: http.StatusUnsupportedMediaType, wantMessage: `Content-Type must be application/json, got "application/x-www-form-urlencoded"`},
-		{name: "unparsable Content-Type", contentType: "application/", body: strings.NewReader(`{"name":"a"}`), wantStatus: http.StatusUnsupportedMediaType, wantMessage: `Content-Type must be application/json, got "application/"`},
-		{name: "badly-formed JSON", body: strings.NewReader(`{name}`), wantStatus: http.StatusBadRequest, wantMessage: "request body contains badly-formed JSON at position 2: ",
+		{name: "form Content-Type", contentType: "application/x-www-form-urlencoded", body: strings.NewReader(`{"name":"a"}`), wantStatus: http.StatusUnsupportedMediaType, wantClientMessage: `Content-Type must be application/json, got "application/x-www-form-urlencoded"`},
+		{name: "unparsable Content-Type", contentType: "application/", body: strings.NewReader(`{"name":"a"}`), wantStatus: http.StatusUnsupportedMediaType, wantClientMessage: `Content-Type must be application/json, got "application/"`},
+		{name: "badly-formed JSON", body: strings.NewReader(`{name}`), wantStatus: http.StatusBadRequest, wantClientMessage: "request body contains badly-formed JSON at position 2",
 			wantCause: func(err error) bool { var e *json.SyntaxError; return errors.As(err, &e) }},
-		{name: "JSON ends in the middle", body: strings.NewReader(`{"name":"a"`), wantStatus: http.StatusBadRequest, wantMessage: "request body contains badly-formed JSON: ",
+		{name: "JSON ends in the middle", body: strings.NewReader(`{"name":"a"`), wantStatus: http.StatusBadRequest, wantClientMessage: "request body contains badly-formed JSON",
 			wantCause: func(err error) bool { return errors.Is(err, io.ErrUnexpectedEOF) }},
-		{name: "wrong value type", body: strings.NewReader(`{"name":"a","quantity":"two"}`), wantStatus: http.StatusBadRequest, wantMessage: `request body contains an invalid value for the "quantity" field at position `,
+		{name: "wrong value type", body: strings.NewReader(`{"name":"a","quantity":"two"}`), wantStatus: http.StatusBadRequest, wantClientMessage: `request body contains an invalid value for the "quantity" field at position 28`,
 			wantCause: func(err error) bool { var e *json.UnmarshalTypeError; return errors.As(err, &e) }},
-		{name: "unknown field", body: strings.NewReader(`{"name":"a","logoSvg":"x"}`), wantStatus: http.StatusBadRequest, wantMessage: `request body contains unknown field "logoSvg"`},
-		{name: "empty body", body: strings.NewReader(""), wantStatus: http.StatusBadRequest, wantMessage: "request body must not be empty"},
-		{name: "second JSON object", body: strings.NewReader(`{"name":"a"} {"name":"b"}`), wantStatus: http.StatusBadRequest, wantMessage: "request body must only contain a single JSON object"},
-		{name: "text after the JSON object", body: strings.NewReader(`{"name":"a"} trailing`), wantStatus: http.StatusBadRequest, wantMessage: "request body must only contain a single JSON object"},
-		{name: "body one byte over 1 MB", body: strings.NewReader(`{"name":"` + strings.Repeat("a", int(config.Request.MaxBodyBytes)) + `"}`), wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body must not be larger than 1048576 bytes",
+		{name: "unknown field", body: strings.NewReader(`{"name":"a","logoSvg":"x"}`), wantStatus: http.StatusBadRequest, wantClientMessage: `request body contains unknown field "logoSvg"`},
+		{name: "empty body", body: strings.NewReader(""), wantStatus: http.StatusBadRequest, wantClientMessage: "request body must not be empty"},
+		{name: "second JSON object", body: strings.NewReader(`{"name":"a"} {"name":"b"}`), wantStatus: http.StatusBadRequest, wantClientMessage: "request body must only contain a single JSON object"},
+		{name: "text after the JSON object", body: strings.NewReader(`{"name":"a"} trailing`), wantStatus: http.StatusBadRequest, wantClientMessage: "request body must only contain a single JSON object"},
+		{name: "unfinished JSON after the JSON object", body: strings.NewReader(`{"name":"a"} {"name":`), wantStatus: http.StatusBadRequest, wantClientMessage: "request body must only contain a single JSON object"},
+		{name: "object with an unknown field after the JSON object", body: strings.NewReader(`{"name":"a"} {"logoSvg":"x"}`), wantStatus: http.StatusBadRequest, wantClientMessage: "request body must only contain a single JSON object"},
+		{name: "array after the JSON object", body: strings.NewReader(`{"name":"a"} []`), wantStatus: http.StatusBadRequest, wantClientMessage: "request body must only contain a single JSON object"},
+		{name: "body one byte over 1 MB", body: strings.NewReader(jsonBodyOfSize(config.Request.MaxBodyBytes + 1)), wantStatus: http.StatusRequestEntityTooLarge, wantClientMessage: "request body must not be larger than 1048576 bytes",
 			wantCause: func(err error) bool { var e *http.MaxBytesError; return errors.As(err, &e) }},
-		{name: "body cannot be read", body: failingReader{}, wantStatus: http.StatusInternalServerError, wantMessage: "read request body: connection reset by peer"},
+		{name: "spaces after the JSON object cross 1 MB", body: strings.NewReader(`{"name":"a"}` + strings.Repeat(" ", int(config.Request.MaxBodyBytes))), wantStatus: http.StatusRequestEntityTooLarge, wantClientMessage: "request body must not be larger than 1048576 bytes",
+			wantCause: func(err error) bool { var e *http.MaxBytesError; return errors.As(err, &e) }},
+		{name: "second JSON object crosses 1 MB", body: strings.NewReader(`{"name":"a"} ` + jsonBodyOfSize(config.Request.MaxBodyBytes)), wantStatus: http.StatusRequestEntityTooLarge, wantClientMessage: "request body must not be larger than 1048576 bytes",
+			wantCause: func(err error) bool { var e *http.MaxBytesError; return errors.As(err, &e) }},
 	}
 
 	for _, tt := range tests {
@@ -99,8 +111,11 @@ func TestDecodeJSONRequest_rejectsWithStatusAndMessage(t *testing.T) {
 			if requestError.Status != tt.wantStatus {
 				t.Errorf("status = %d, want %d", requestError.Status, tt.wantStatus)
 			}
-			if !strings.HasPrefix(err.Error(), tt.wantMessage) {
-				t.Errorf("error %q does not start with %q", err.Error(), tt.wantMessage)
+			if requestError.ClientMessage != tt.wantClientMessage {
+				t.Errorf("client message = %q, want %q", requestError.ClientMessage, tt.wantClientMessage)
+			}
+			if !strings.HasPrefix(err.Error(), tt.wantClientMessage) {
+				t.Errorf("error %q for the log does not start with the client message %q", err.Error(), tt.wantClientMessage)
 			}
 			if tt.wantCause != nil && !tt.wantCause(err) {
 				t.Errorf("error %q does not wrap the cause of the library", err.Error())
@@ -109,9 +124,53 @@ func TestDecodeJSONRequest_rejectsWithStatusAndMessage(t *testing.T) {
 	}
 }
 
+func TestDecodeJSONRequest_unreadableBodyIsABadRequestWithAGenericClientMessage(t *testing.T) {
+	tests := []struct {
+		name string
+		body io.Reader
+	}{
+		{name: "read fails at the start", body: failingReader{}},
+		{name: "read fails after the JSON object", body: io.MultiReader(strings.NewReader(`{"name":"a"}`), failingReader{})},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/", tt.body)
+			var got decodeTarget
+
+			err := decodeJSONRequest(request, &got)
+
+			var requestError *RequestError
+			if !errors.As(err, &requestError) {
+				t.Fatalf("error %v is no *RequestError", err)
+			}
+			if requestError.Status != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d", requestError.Status, http.StatusBadRequest)
+			}
+			if want := "request body could not be read"; requestError.ClientMessage != want {
+				t.Errorf("client message = %q, want %q", requestError.ClientMessage, want)
+			}
+			if want := "request body could not be read: connection reset by peer"; err.Error() != want {
+				t.Errorf("error = %q, want %q for the log", err.Error(), want)
+			}
+		})
+	}
+}
+
+func TestDecodeJSONRequest_unknownFieldErrorOfEncodingJSONStartsWithThePrefixItIsRecognizedBy(t *testing.T) {
+	// encoding/json has no error type for an unknown field, so decodeError recognizes it by its message
+	decoder := json.NewDecoder(strings.NewReader(`{"logoSvg":"x"}`))
+	decoder.DisallowUnknownFields()
+
+	err := decoder.Decode(&decodeTarget{})
+
+	if err == nil || !strings.HasPrefix(err.Error(), unknownFieldPrefix) {
+		t.Fatalf("encoding/json error = %v, want one starting with %q", err, unknownFieldPrefix)
+	}
+}
+
 func TestDecodeJSONRequest_bodyOfExactly1MBIsAccepted(t *testing.T) {
-	prefix, suffix := `{"name":"`, `"}`
-	body := prefix + strings.Repeat("a", int(config.Request.MaxBodyBytes)-len(prefix)-len(suffix)) + suffix
+	body := jsonBodyOfSize(config.Request.MaxBodyBytes)
 	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	var got decodeTarget
 
@@ -146,8 +205,8 @@ func TestDecodeJSONRequest_bodyLimitComesFromConfig(t *testing.T) {
 		if !errors.As(err, &requestError) || requestError.Status != http.StatusRequestEntityTooLarge {
 			t.Fatalf("error = %v, want a RequestError with status %d", err, http.StatusRequestEntityTooLarge)
 		}
-		if want := "request body must not be larger than 16 bytes"; !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("error %q does not start with %q", err.Error(), want)
+		if want := "request body must not be larger than 16 bytes"; requestError.ClientMessage != want {
+			t.Errorf("client message = %q, want %q", requestError.ClientMessage, want)
 		}
 	})
 }

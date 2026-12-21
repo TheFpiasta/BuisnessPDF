@@ -8,39 +8,6 @@ import (
 	"golang.org/x/text/message"
 )
 
-func getAddressLine(address FullPersonInfo) string {
-	var addressSenderSmallText = ""
-
-	addressSenderSmallText += address.CompanyName
-	if address.CompanyName != "" && (address.FullForename != "" || address.FullSurname != "") {
-		addressSenderSmallText += ", "
-	}
-
-	addressSenderSmallText += address.FullForename
-	if address.FullSurname != "" {
-		addressSenderSmallText += " "
-	}
-	addressSenderSmallText += address.FullSurname
-
-	addressSenderSmallText += fmt.Sprintf(" - %s %s",
-		address.Address.Road,
-		address.Address.HouseNumber,
-	)
-
-	if address.Address.StreetSupplement != "" {
-		addressSenderSmallText += ", "
-		addressSenderSmallText += address.Address.StreetSupplement
-	}
-
-	addressSenderSmallText += fmt.Sprintf(", %s %s %s",
-		address.Address.CountryCode,
-		address.Address.ZipCode,
-		address.Address.CityName,
-	)
-
-	return addressSenderSmallText
-}
-
 func germanNumber[T float64 | int](n T) string {
 	p := message.NewPrinter(language.German)
 

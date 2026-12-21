@@ -8,9 +8,6 @@ import (
 type PdfType interface {
 	SetDataFromRequest(request *http.Request) (err error)
 	GeneratePDF() (*fpdf.Fpdf, error)
-	LogError(err error)
-
-	validateData() (err error)
 }
 
 type PdfMeta struct {
@@ -22,29 +19,6 @@ type pdfFont struct {
 	SizeDefault float64
 	SizeSmall   float64
 	SizeLarge   float64
-}
-
-type pdfMargin struct {
-	Left   float64
-	Right  float64
-	Top    float64
-	Bottom float64
-}
-
-type FullPersonInfo struct {
-	FullForename string `json:"fullForename"`
-	FullSurname  string `json:"fullSurname"`
-	CompanyName  string `json:"companyName"`
-	NameTitle    string `json:"nameTitle"`
-	Address      struct {
-		Road             string `json:"road"`
-		HouseNumber      string `json:"houseNumber"`
-		StreetSupplement string `json:"streetSupplement"`
-		ZipCode          string `json:"zipCode"`
-		CityName         string `json:"cityName"`
-		Country          string `json:"country"`
-		CountryCode      string `json:"countryCode"`
-	} `json:"address"`
 }
 
 type SenderInfo struct {

@@ -138,10 +138,7 @@ func TestLogError_logsMessageVerbatim(t *testing.T) {
 
 	for _, e := range errs {
 		t.Run(e.name, func(t *testing.T) {
-			var output bytes.Buffer
-			previous := logger
-			logger = zerolog.New(&output)
-			t.Cleanup(func() { logger = previous })
+			output := captureLog(t)
 
 			logError(e.err)
 

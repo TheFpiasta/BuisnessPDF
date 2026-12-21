@@ -5,7 +5,6 @@ import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"fmt"
-	"io"
 	"net/http"
 
 	"codeberg.org/go-pdf/fpdf"
@@ -38,25 +37,7 @@ func NewTableAttachment(logger *zerolog.Logger) *TableAttachment {
 }
 
 func (t *TableAttachment) SetDataFromRequest(request *http.Request) (err error) {
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			t.LogError(fmt.Errorf("close table attachment request body: %w", err))
-		}
-	}(request.Body)
-
-	err = decodeJSONRequest(request, &t.data)
-	if err != nil {
-		return fmt.Errorf("read table attachment request: %w", err)
-	}
-
-	err = t.validateData()
-	if err != nil {
-		t.data = tableAttachmentRequestData{}
-		return fmt.Errorf("validate table attachment request: %w", err)
-	}
-
-	return nil
+	return readRequest(request, t.logger, "table attachment", &t.data, t.validateData)
 }
 
 func (t *TableAttachment) GeneratePDF() (*fpdf.Fpdf, error) {
@@ -106,10 +87,6 @@ func (t *TableAttachment) GeneratePDF() (*fpdf.Fpdf, error) {
 	}
 
 	return t.pdfGen.GetPdf(), nil
-}
-
-func (t *TableAttachment) LogError(err error) {
-	t.logger.Error().Msg(err.Error())
 }
 
 func (t *TableAttachment) validateData() (err error) {

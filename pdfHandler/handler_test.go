@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -89,7 +90,15 @@ func assertPdf(t *testing.T, recorder *httptest.ResponseRecorder) {
 	}
 }
 
-func TestExecuteHandler_errorLogNamesRouteAndResponseCarriesCause(t *testing.T) {
+// failingBody fails every read.
+type failingBody struct{}
+
+func (failingBody) Read([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
+
+// generationFailed is the whole response body of every server fault.
+const generationFailed = "the PDF could not be generated\n"
+
+func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNeeds(t *testing.T) {
 	invoiceWithBrokenLogo := readExample(t, "pdfType/pdfInvoiceExample.json")
 	invoiceWithBrokenLogo["senderInfo"].(map[string]any)["mimeLogoUrl"] = "http://[::1"
 
@@ -97,36 +106,74 @@ func TestExecuteHandler_errorLogNamesRouteAndResponseCarriesCause(t *testing.T) 
 		name       string
 		handler    func(t *testing.T) (http.HandlerFunc, *bytes.Buffer)
 		path       string
-		body       string
+		body       io.Reader
 		wantStatus int
-		wantBody   string // the start of the response body
+		wantBody   string // the whole response body
+		wantLog    string
 	}{
 		{
-			name: "invalid table request",
+			name: "invalid table request is answered with the broken rule only",
 			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
 				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewTableAttachment)
 			},
 			path:       "/attachment/table",
-			body:       `{"tableHeader":["a","b","c"],"tableData":[],"columnPercentages":[25,25,40]}`,
+			body:       strings.NewReader(`{"tableHeader":["a","b","c"],"tableData":[],"columnPercentages":[25,25,40]}`),
 			wantStatus: http.StatusBadRequest,
-			wantBody:   "validate table attachment request: sum of columnPercentages must be 100, got 90",
+			wantBody:   "sum of columnPercentages must be 100, got 90\n",
+			wantLog:    "POST /attachment/table: validate table attachment request: sum of columnPercentages must be 100, got 90",
 		},
 		{
-			name: "invoice generation fails",
+			name: "badly-formed JSON is answered without the error text of the JSON library",
+			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
+				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewTableAttachment)
+			},
+			path:       "/attachment/table",
+			body:       strings.NewReader(`{name}`),
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "request body contains badly-formed JSON at position 2\n",
+			wantLog:    "POST /attachment/table: read table attachment request: request body contains badly-formed JSON at position 2: invalid character",
+		},
+		{
+			name: "unreadable request body is answered without its cause",
+			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
+				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewTableAttachment)
+			},
+			path:       "/attachment/table",
+			body:       failingBody{},
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "request body could not be read\n",
+			wantLog:    "POST /attachment/table: read table attachment request: request body could not be read: connection reset by peer",
+		},
+		{
+			name: "request reading error without a client message is answered as a server fault",
+			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
+				return testHandler(t, newTestQueue(t, 1, 1), func(logger *zerolog.Logger) internalReadErrorDocument {
+					return internalReadErrorDocument{pdfType.NewTableAttachment(logger)}
+				})
+			},
+			path:       "/attachment/table",
+			body:       strings.NewReader(`{}`),
+			wantStatus: http.StatusInternalServerError,
+			wantBody:   generationFailed,
+			wantLog:    "POST /attachment/table: open /srv/app/state.json: permission denied",
+		},
+		{
+			name: "invoice generation fails and is answered without its cause",
 			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
 				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewInvoice)
 			},
 			path:       "/invoice",
-			body:       string(toJSON(t, invoiceWithBrokenLogo)),
+			body:       bytes.NewReader(toJSON(t, invoiceWithBrokenLogo)),
 			wantStatus: http.StatusInternalServerError,
-			wantBody:   "generate invoice PDF: MimeImageHeader: parse logo URL: ",
+			wantBody:   generationFailed,
+			wantLog:    "POST /invoice: generate invoice PDF: MimeImageHeader: parse logo URL: ",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			handler, output := tt.handler(t)
-			request := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+			request := httptest.NewRequest(http.MethodPost, tt.path, tt.body)
 			recorder := httptest.NewRecorder()
 
 			handler(recorder, request)
@@ -134,12 +181,11 @@ func TestExecuteHandler_errorLogNamesRouteAndResponseCarriesCause(t *testing.T) 
 			if recorder.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", recorder.Code, tt.wantStatus)
 			}
-			if !strings.HasPrefix(recorder.Body.String(), tt.wantBody) {
-				t.Errorf("response body %q does not start with %q", recorder.Body.String(), tt.wantBody)
+			if recorder.Body.String() != tt.wantBody {
+				t.Errorf("response body = %q, want %q", recorder.Body.String(), tt.wantBody)
 			}
-			wantLog := "POST " + tt.path + ": " + tt.wantBody
-			if !strings.Contains(output.String(), wantLog) {
-				t.Errorf("log output does not contain %q: %s", wantLog, output.String())
+			if !strings.Contains(output.String(), tt.wantLog) {
+				t.Errorf("log output does not contain %q: %s", tt.wantLog, output.String())
 			}
 		})
 	}
@@ -151,6 +197,7 @@ func TestExecuteHandler_requestErrorsAnswerWithTheirStatus(t *testing.T) {
 	withUnknownField["logoSvg"] = "https://example.org/logo.png"
 	tooLarge := readExample(t, "pdfType/tableAttachmentExample.json")
 	tooLarge["tableInfo"] = strings.Repeat("x", 2<<20)
+	spacesOverTheLimit := append(append([]byte{}, example...), bytes.Repeat([]byte(" "), 1<<20)...)
 	handler, _ := testHandler(t, newTestQueue(t, 1, 1), pdfType.NewTableAttachment)
 
 	tests := []struct {
@@ -158,15 +205,16 @@ func TestExecuteHandler_requestErrorsAnswerWithTheirStatus(t *testing.T) {
 		contentType string
 		body        []byte
 		wantStatus  int
-		wantBody    string // the start of the response body
+		wantBody    string // the start of a PDF, the whole body of an error
 	}{
 		{name: "JSON with charset", contentType: "application/json; charset=utf-8", body: example, wantStatus: http.StatusOK, wantBody: "%PDF-"},
 		{name: "no Content-Type", body: example, wantStatus: http.StatusOK, wantBody: "%PDF-"},
-		{name: "form Content-Type", contentType: "application/x-www-form-urlencoded", body: example, wantStatus: http.StatusUnsupportedMediaType, wantBody: `read table attachment request: Content-Type must be application/json, got "application/x-www-form-urlencoded"`},
-		{name: "unknown field", contentType: "application/json", body: toJSON(t, withUnknownField), wantStatus: http.StatusBadRequest, wantBody: `read table attachment request: request body contains unknown field "logoSvg"`},
-		{name: "second JSON object", contentType: "application/json", body: append(append([]byte{}, example...), []byte(" {}")...), wantStatus: http.StatusBadRequest, wantBody: "read table attachment request: request body must only contain a single JSON object"},
-		{name: "empty body", contentType: "application/json", body: nil, wantStatus: http.StatusBadRequest, wantBody: "read table attachment request: request body must not be empty"},
-		{name: "body over 1 MB", contentType: "application/json", body: toJSON(t, tooLarge), wantStatus: http.StatusRequestEntityTooLarge, wantBody: "read table attachment request: request body must not be larger than 1048576 bytes"},
+		{name: "form Content-Type", contentType: "application/x-www-form-urlencoded", body: example, wantStatus: http.StatusUnsupportedMediaType, wantBody: "Content-Type must be application/json, got \"application/x-www-form-urlencoded\"\n"},
+		{name: "unknown field", contentType: "application/json", body: toJSON(t, withUnknownField), wantStatus: http.StatusBadRequest, wantBody: "request body contains unknown field \"logoSvg\"\n"},
+		{name: "second JSON object", contentType: "application/json", body: append(append([]byte{}, example...), []byte(" {}")...), wantStatus: http.StatusBadRequest, wantBody: "request body must only contain a single JSON object\n"},
+		{name: "empty body", contentType: "application/json", body: nil, wantStatus: http.StatusBadRequest, wantBody: "request body must not be empty\n"},
+		{name: "body over 1 MB", contentType: "application/json", body: toJSON(t, tooLarge), wantStatus: http.StatusRequestEntityTooLarge, wantBody: "request body must not be larger than 1048576 bytes\n"},
+		{name: "spaces after the object cross 1 MB", contentType: "application/json", body: spacesOverTheLimit, wantStatus: http.StatusRequestEntityTooLarge, wantBody: "request body must not be larger than 1048576 bytes\n"},
 	}
 
 	for _, tt := range tests {
@@ -182,8 +230,11 @@ func TestExecuteHandler_requestErrorsAnswerWithTheirStatus(t *testing.T) {
 			if recorder.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d, body: %.120q", recorder.Code, tt.wantStatus, recorder.Body.String())
 			}
-			if !strings.HasPrefix(recorder.Body.String(), tt.wantBody) {
-				t.Errorf("response body %.160q does not start with %q", recorder.Body.String(), tt.wantBody)
+			if tt.wantStatus == http.StatusOK && !strings.HasPrefix(recorder.Body.String(), tt.wantBody) {
+				t.Errorf("response body %.40q does not start with %q", recorder.Body.String(), tt.wantBody)
+			}
+			if tt.wantStatus != http.StatusOK && recorder.Body.String() != tt.wantBody {
+				t.Errorf("response body = %q, want %q", recorder.Body.String(), tt.wantBody)
 			}
 		})
 	}
@@ -234,6 +285,28 @@ func (d unfinishedDocument) GeneratePDF() (*fpdf.Fpdf, error) {
 	pdf, err := d.TableAttachment.GeneratePDF()
 	if err == nil {
 		pdf.TransformBegin()
+	}
+	return pdf, err
+}
+
+// internalReadErrorDocument is a table attachment whose request reading fails with an internal error that has no client message.
+type internalReadErrorDocument struct{ *pdfType.TableAttachment }
+
+func (internalReadErrorDocument) SetDataFromRequest(*http.Request) error {
+	return errors.New("open /srv/app/state.json: permission denied")
+}
+
+// lastFooterFailingDocument is a table attachment whose footer fails on the last page, which the PDF library prints only while serializing.
+type lastFooterFailingDocument struct{ *pdfType.TableAttachment }
+
+func (d lastFooterFailingDocument) GeneratePDF() (*fpdf.Fpdf, error) {
+	pdf, err := d.TableAttachment.GeneratePDF()
+	if err == nil {
+		pdf.SetFooterFuncLpi(func(lastPage bool) {
+			if lastPage {
+				pdf.SetError(errors.New("footer text does not fit"))
+			}
+		})
 	}
 	return pdf, err
 }
@@ -318,10 +391,28 @@ func TestForDocument_pdfThatCannotBeSerializedIsAnsweredWithAnError(t *testing.T
 	if recorder.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
 	}
-	if bytes.HasPrefix(recorder.Body.Bytes(), []byte("%PDF-")) {
-		t.Errorf("response is a PDF, want the error message")
+	if recorder.Body.String() != generationFailed {
+		t.Errorf("response body = %q, want %q", recorder.Body.String(), generationFailed)
 	}
 	if want := "POST /: serialize PDF: transformation procedure must be explicitly ended"; !strings.Contains(output.String(), want) {
+		t.Errorf("log output does not contain %q: %s", want, output.String())
+	}
+}
+
+func TestForDocument_errorOfTheLastPageFooterIsAnsweredWithAnErrorInsteadOfAnEmptyPDF(t *testing.T) {
+	handler, output := testHandler(t, newTestQueue(t, 1, 1), func(logger *zerolog.Logger) lastFooterFailingDocument {
+		return lastFooterFailingDocument{pdfType.NewTableAttachment(logger)}
+	})
+
+	recorder := post(t, handler, toJSON(t, readExample(t, "pdfType/tableAttachmentExample.json")))
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	if recorder.Body.String() != generationFailed {
+		t.Errorf("response body = %q, want %q", recorder.Body.String(), generationFailed)
+	}
+	if want := "POST /: serialize PDF: footer text does not fit"; !strings.Contains(output.String(), want) {
 		t.Errorf("log output does not contain %q: %s", want, output.String())
 	}
 }
@@ -338,6 +429,9 @@ func TestForDocument_panickingGenerationIsAnsweredWithAnErrorAndTheWorkerKeepsWo
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	if recorder.Body.String() != generationFailed {
+		t.Errorf("response body = %q, want %q", recorder.Body.String(), generationFailed)
 	}
 	if want := "POST /: generate PDF: panic: layout index out of range"; !strings.Contains(output.String(), want) {
 		t.Errorf("log output does not contain %q: %s", want, output.String())

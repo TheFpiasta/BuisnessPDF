@@ -66,7 +66,7 @@ func TestSetDataFromRequest_failingBodyCloseIsLoggedWithStep(t *testing.T) {
 	}
 }
 
-func TestSetDataFromRequest_tableValidationErrorNamesStep(t *testing.T) {
+func TestSetDataFromRequest_tableValidationErrorNamesStepAndIsABadRequestWithTheRuleAsClientMessage(t *testing.T) {
 	logger := zerolog.Nop()
 	body := `{"tableHeader":["a","b","c"],"tableData":[["1","2","3"]],"columnPercentages":[25,25,40]}`
 	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
@@ -76,6 +76,16 @@ func TestSetDataFromRequest_tableValidationErrorNamesStep(t *testing.T) {
 	want := "validate table attachment request: sum of columnPercentages must be 100, got 90"
 	if err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
+	}
+	var requestError *RequestError
+	if !errors.As(err, &requestError) {
+		t.Fatalf("error %v is no *RequestError", err)
+	}
+	if requestError.Status != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d", requestError.Status, http.StatusBadRequest)
+	}
+	if want := "sum of columnPercentages must be 100, got 90"; requestError.ClientMessage != want {
+		t.Errorf("client message = %q, want %q", requestError.ClientMessage, want)
 	}
 }
 

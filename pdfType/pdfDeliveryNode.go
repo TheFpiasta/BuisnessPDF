@@ -6,7 +6,6 @@ import (
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 
 	"codeberg.org/go-pdf/fpdf"
@@ -60,25 +59,7 @@ func NewDeliveryNode(logger *zerolog.Logger) *DeliveryNode {
 }
 
 func (d *DeliveryNode) SetDataFromRequest(request *http.Request) (err error) {
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			d.LogError(fmt.Errorf("close delivery note request body: %w", err))
-		}
-	}(request.Body)
-
-	err = decodeJSONRequest(request, &d.data)
-	if err != nil {
-		return fmt.Errorf("read delivery note request: %w", err)
-	}
-
-	err = d.validateData()
-	if err != nil {
-		d.data = deliveryNodeRequestData{}
-		return fmt.Errorf("validate delivery note request: %w", err)
-	}
-
-	return nil
+	return readRequest(request, d.logger, "delivery note", &d.data, d.validateData)
 }
 
 func (d *DeliveryNode) validateData() (err error) {
@@ -109,10 +90,6 @@ func (d *DeliveryNode) validateData() (err error) {
 	}
 
 	return nil
-}
-
-func (d *DeliveryNode) LogError(err error) {
-	d.logger.Error().Msg(err.Error())
 }
 
 func (d *DeliveryNode) GeneratePDF() (*fpdf.Fpdf, error) {
