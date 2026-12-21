@@ -2,8 +2,8 @@ package din5008a
 
 import dinA4 "SimpleInvoice/norms/paperSize/din-a4"
 
-// in mm
-// for DIN A4 paper
+// DIN 5008 Form A layout of an A4 portrait page: positions, lengths and gaps in mm, font sizes (FontSize…) in pt.
+// A generator using them is created with Unit "mm" and the page size A4 in portrait orientation.
 const (
 	Width  = dinA4.Width
 	Height = dinA4.Height

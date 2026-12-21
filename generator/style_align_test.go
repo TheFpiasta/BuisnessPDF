@@ -1,7 +1,6 @@
 package generator
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -17,51 +16,44 @@ var printFunctions = []struct {
 	}},
 }
 
-func newOpenSansGenerator(t *testing.T) *PDFGenerator {
-	t.Helper()
-
-	data := _defaultMetaData
-	data.FontName = "OpenSans"
-	core, err := NewPDFGenerator(data, false, &_logger, func() {}, func(isLastPage bool) {})
-	if err != nil {
-		t.Fatalf("create OpenSans generator: %v", err)
-	}
-	core.NewPage()
-
-	return core
-}
-
 func TestPrintFunctions_styleOfTheFont(t *testing.T) {
 	t.Chdir("..") // the OpenSans font files live in the repository root
 
+	openSansData := _defaultMetaData
+	openSansData.FontName = FontOpenSans
+
 	fonts := []struct {
-		name         string
-		newGenerator func(t *testing.T) *PDFGenerator
-		valid        []string
-		invalid      []string
-		allowed      string // the allowed styles the error message lists
+		name    string
+		data    MetaData
+		valid   []string
+		invalid []string
+		allowed string // the allowed styles the error message lists
 	}{
 		{
-			name:         "built-in font Arial",
-			newGenerator: newTestGenerator,
-			valid:        []string{"", "b", "i", "bi", "IB", "B", "u", "s", "bu", "BIS"},
-			invalid:      []string{"l", "m", "x", "bb"},
-			allowed:      `"", "b", "i", "bi"`,
+			name:    "built-in font Arial",
+			data:    _defaultMetaData,
+			valid:   []string{"", "b", "i", "bi", "IB", "B", "u", "s", "bu", "BIS"},
+			invalid: []string{"l", "m", "x", "bb"},
+			allowed: `"", "b", "i", "bi"`,
 		},
 		{
-			name:         "OpenSans",
-			newGenerator: newOpenSansGenerator,
-			valid:        []string{"", "l", "i", "b", "m", "B", "bu", "MS"},
-			invalid:      []string{"bi", "x", "lb"},
-			allowed:      `"", "l", "i", "b", "m"`,
+			name:    "OpenSans",
+			data:    openSansData,
+			valid:   []string{"", "l", "i", "b", "m", "B", "bu", "MS"},
+			invalid: []string{"bi", "x", "lb"},
+			allowed: `"", "l", "i", "b", "m"`,
 		},
 	}
 
 	for _, font := range fonts {
 		for _, function := range printFunctions {
+			// the calls of one font and function share a generator: a call leaves only the cursor and the error behind,
+			// and each subtest clears the error when it ends
+			core := generatorFor(t, font.data)
+
 			for _, style := range font.valid {
 				t.Run(font.name+"/"+function.name+"/valid "+style, func(t *testing.T) {
-					core := font.newGenerator(t)
+					defer core.GetPdf().ClearError()
 
 					function.print(core, style)
 
@@ -72,19 +64,11 @@ func TestPrintFunctions_styleOfTheFont(t *testing.T) {
 			}
 			for _, style := range font.invalid {
 				t.Run(font.name+"/"+function.name+"/invalid "+style, func(t *testing.T) {
-					core := font.newGenerator(t)
+					defer core.GetPdf().ClearError()
 
 					function.print(core, style)
 
-					err := core.GetError()
-					if err == nil {
-						t.Fatalf("style %q: got no error", style)
-					}
-					for _, part := range []string{function.name + ": styleStr " + `"` + style + `"`, font.allowed, `(text "Summe")`} {
-						if !strings.Contains(err.Error(), part) {
-							t.Errorf("error %q does not contain %q", err.Error(), part)
-						}
-					}
+					assertMessage(t, core.GetError(), function.name+": styleStr "+`"`+style+`"`, font.allowed, `(text "Summe")`)
 				})
 			}
 		}
@@ -124,7 +108,7 @@ func TestIsCellAlign(t *testing.T) {
 }
 
 func TestPrintPdfTextFormatted_invalidAlignNamesValue(t *testing.T) {
-	core := newTestGenerator(t)
+	core := testGenerator(t)
 
 	core.PrintPdfTextFormatted("Netto", "", "LR", "", false, Color{}, 10, 40)
 

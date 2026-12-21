@@ -124,7 +124,7 @@ func (i *Invoice) GeneratePDF() (*fpdf.Fpdf, error) {
 
 	pdfGen, err := generator.NewPDFGenerator(
 		generator.MetaData{
-			FontName:         "OpenSans",
+			FontName:         generator.FontOpenSans,
 			FontGapY:         1.3,
 			FontSize:         i.meta.Font.SizeDefault,
 			MarginLeft:       din5008a.BodyStartX,

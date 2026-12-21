@@ -17,16 +17,16 @@ func (core *PDFGenerator) GetError() error {
 	return core.pdf.Error()
 }
 
-// SetError set an internal PDF error.
+// SetError sets the internal PDF error. An error that is already set is kept; the new one is then dropped.
 func (core *PDFGenerator) SetError(err error) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
 	core.pdf.SetError(err)
 }
 
-// GetFontName returns the specified font name in the unit of measure specified in NewPDFGenerator().
+// GetFontName returns the font family specified in NewPDFGenerator().
 func (core *PDFGenerator) GetFontName() string {
 	return core.data.FontName
 }
@@ -58,7 +58,7 @@ func (core *PDFGenerator) GetFontGapY() float64 {
 
 // SetFontGapY change the gap between two lines in the unit of measure specified in NewPDFGenerator().
 func (core *PDFGenerator) SetFontGapY(fontGapY float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -72,14 +72,16 @@ func (core *PDFGenerator) SetFontGapY(fontGapY float64) {
 	core.data.FontGapY = fontGapY
 }
 
-// GetFontSize returns the current font size in the unit of measure specified in NewPDFGenerator().
+// GetFontSize returns the current font size in points.
 func (core *PDFGenerator) GetFontSize() float64 {
-	return core.data.FontSize
+	size, _ := core.pdf.GetFontSize()
+	return size
 }
 
-// SetFontSize change the font size in the unit of measure specified in NewPDFGenerator().
+// SetFontSize changes the font size, in points. The new size applies at once:
+// to the next print, to line moves (NewLine, PreviousLine), table row heights and ComputeStringLength.
 func (core *PDFGenerator) SetFontSize(textSize float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -90,7 +92,7 @@ func (core *PDFGenerator) SetFontSize(textSize float64) {
 	}
 	// <--
 
-	core.data.FontSize = textSize
+	core.pdf.SetFontSize(textSize)
 }
 
 // GetCursor returns the abscissa (x) and ordinate (y) cursor point
@@ -102,18 +104,22 @@ func (core *PDFGenerator) GetCursor() (x float64, y float64) {
 // in the unit of measure specified in NewPDFGenerator() for the next operation.
 // The position must be inside the writing area, restricted by the defined margins in NewPDFGenerator()
 func (core *PDFGenerator) SetCursor(x float64, y float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
 	// --> validate inputs
-	if x < core.data.MarginLeft || x > core.maxSaveX {
-		core.pdf.SetError(fmt.Errorf("SetCursor: x %.2f is outside the printable area [%.2f, %.2f]", x, core.data.MarginLeft, core.maxSaveX))
+	pageWidth, pageHeight := core.pdf.GetPageSize()
+	maxX := pageWidth - core.data.MarginRight
+	maxY := pageHeight - core.data.MarginBottom
+
+	if x < core.data.MarginLeft || x > maxX {
+		core.pdf.SetError(fmt.Errorf("SetCursor: x %.2f is outside the printable area [%.2f, %.2f]", x, core.data.MarginLeft, maxX))
 		return
 	}
 
-	if y < core.data.MarginTop || y > core.maxSaveY {
-		core.pdf.SetError(fmt.Errorf("SetCursor: y %.2f is outside the printable area [%.2f, %.2f]", y, core.data.MarginTop, core.maxSaveY))
+	if y < core.data.MarginTop || y > maxY {
+		core.pdf.SetError(fmt.Errorf("SetCursor: y %.2f is outside the printable area [%.2f, %.2f]", y, core.data.MarginTop, maxY))
 		return
 	}
 	// <--
@@ -125,19 +131,13 @@ func (core *PDFGenerator) SetCursor(x float64, y float64) {
 // in the unit of measure specified in NewPDFGenerator() for the next operation.
 // The position must be inside the page area, restricted by the page size.
 func (core *PDFGenerator) SetUnsafeCursor(x float64, y float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
 	// --> validate inputs
 	pageWidth, pageHeight := core.pdf.GetPageSize()
-	if x < 0 || x > pageWidth {
-		core.pdf.SetError(fmt.Errorf("SetUnsafeCursor: x %.2f is outside the page [0.00, %.2f]", x, pageWidth))
-		return
-	}
-
-	if y < 0 || y > pageHeight {
-		core.pdf.SetError(fmt.Errorf("SetUnsafeCursor: y %.2f is outside the page [0.00, %.2f]", y, pageHeight))
+	if !core.checkInPage("SetUnsafeCursor", "x", x, pageWidth) || !core.checkInPage("SetUnsafeCursor", "y", y, pageHeight) {
 		return
 	}
 	// <--
@@ -153,14 +153,29 @@ func (core *PDFGenerator) ImageIsRegistered(imageNameStr string) bool {
 	return core.registeredImageTypes[imageNameStr] != ""
 }
 
+// GetCurrentPageNumber returns the number of the page the generator prints on, counted from 1.
 func (core *PDFGenerator) GetCurrentPageNumber() int {
 	return core.pdf.PageNo()
 }
 
+// GetTotalNumber returns the number of pages of the document, on whichever page the generator stands.
 func (core *PDFGenerator) GetTotalNumber() int {
-	return core.pdf.PageNo()
+	return core.pdf.PageCount()
 }
 
+// GoToPage makes page pageNumber, counted from 1, the page the generator prints on.
+// A page outside the document is an error and keeps the current page.
 func (core *PDFGenerator) GoToPage(pageNumber int) {
+	if core.skipOnError() {
+		return
+	}
+
+	// --> validate inputs
+	if pages := core.pdf.PageCount(); pageNumber < 1 || pageNumber > pages {
+		core.pdf.SetError(fmt.Errorf("GoToPage: page %d is outside the document's pages [1, %d]", pageNumber, pages))
+		return
+	}
+	// <--
+
 	core.pdf.SetPage(pageNumber)
 }

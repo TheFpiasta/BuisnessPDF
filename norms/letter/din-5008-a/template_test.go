@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func newTestGenerator(t *testing.T) *generator.PDFGenerator {
+func testGenerator(t *testing.T) *generator.PDFGenerator {
 	t.Helper()
 
 	logger := zerolog.Nop()
@@ -27,6 +27,21 @@ func newTestGenerator(t *testing.T) *generator.PDFGenerator {
 	return pdfGen
 }
 
+// assertMessage fails when err is nil or its message misses one of the wanted parts.
+func assertMessage(t *testing.T, err error, wantParts ...string) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatalf("got no error, want one containing %q", wantParts)
+	}
+
+	for _, part := range wantParts {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("error %q does not contain %q", err.Error(), part)
+		}
+	}
+}
+
 func TestFooter_outOfRangeStartNamesValueAndPageHeight(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -39,24 +54,17 @@ func TestFooter_outOfRangeStartNamesValueAndPageHeight(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pdfGen := newTestGenerator(t)
+			pdfGen := testGenerator(t)
 
 			_, err := Footer(func(maxFooterHeight float64) float64 { return tt.footerStartY }, pdfGen)
 
-			if err == nil {
-				t.Fatalf("got no error for footer start %g", tt.footerStartY)
-			}
-			for _, part := range tt.wantParts {
-				if !strings.Contains(err.Error(), part) {
-					t.Errorf("error %q does not contain %q", err.Error(), part)
-				}
-			}
+			assertMessage(t, err, tt.wantParts...)
 		})
 	}
 }
 
 func TestFooter_startInRangeGivesNoError(t *testing.T) {
-	pdfGen := newTestGenerator(t)
+	pdfGen := testGenerator(t)
 
 	footerStartY, err := Footer(func(maxFooterHeight float64) float64 { return 280 }, pdfGen)
 
@@ -89,7 +97,7 @@ func TestMetaInfo_staysInsideTheDINInfoBlock(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pdfGen := newTestGenerator(t)
+			pdfGen := testGenerator(t)
 
 			MetaInfo(pdfGen, tt.data)
 
@@ -100,27 +108,18 @@ func TestMetaInfo_staysInsideTheDINInfoBlock(t *testing.T) {
 				}
 				return
 			}
-			if err == nil {
-				t.Fatalf("got no error, want one containing %q", tt.wantParts)
-			}
-			for _, part := range tt.wantParts {
-				if !strings.Contains(err.Error(), part) {
-					t.Errorf("error %q does not contain %q", err.Error(), part)
-				}
-			}
+			assertMessage(t, err, tt.wantParts...)
 		})
 	}
 }
 
 func TestMimeImageHeader_invalidURLNamesStepAndWrapsParseError(t *testing.T) {
-	pdfGen := newTestGenerator(t)
+	pdfGen := testGenerator(t)
 
 	MimeImageHeader(pdfGen, "http://[::1")
 
 	err := pdfGen.GetError()
-	if err == nil || !strings.Contains(err.Error(), "MimeImageHeader: parse logo URL") || !strings.Contains(err.Error(), "http://[::1") {
-		t.Fatalf("error %v does not name the step and the URL", err)
-	}
+	assertMessage(t, err, "MimeImageHeader: parse logo URL", "http://[::1")
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {
 		t.Errorf("error %q does not wrap the *url.Error of url.Parse", err)

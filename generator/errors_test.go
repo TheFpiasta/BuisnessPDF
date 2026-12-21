@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -27,16 +28,23 @@ func assertMessage(t *testing.T, err error, wantParts ...string) {
 	}
 }
 
-func newTestGenerator(t *testing.T) *PDFGenerator {
+// generatorFor returns a generator for data, without strict error handling, with its first page added.
+func generatorFor(t *testing.T, data MetaData) *PDFGenerator {
 	t.Helper()
 
-	core, err := NewPDFGenerator(_defaultMetaData, false, &_logger, func() {}, func(isLastPage bool) {})
+	core, err := NewPDFGenerator(data, false, &_logger, func() {}, func(isLastPage bool) {})
 	if err != nil {
 		t.Fatalf("create generator: %v", err)
 	}
 	core.NewPage()
 
 	return core
+}
+
+func testGenerator(t *testing.T) *PDFGenerator {
+	t.Helper()
+
+	return generatorFor(t, _defaultMetaData)
 }
 
 func TestNewPDFGenerator_errorNamesFunctionFieldAndValue(t *testing.T) {
@@ -52,8 +60,7 @@ func TestNewPDFGenerator_errorNamesFunctionFieldAndValue(t *testing.T) {
 		{name: "negative MarginTop", change: func(d *MetaData) { d.MarginTop = -3 }, wantParts: []string{"NewPDFGenerator", "MarginTop", "-3"}},
 		{name: "negative MarginRight", change: func(d *MetaData) { d.MarginRight = -4 }, wantParts: []string{"NewPDFGenerator", "MarginRight", "-4"}},
 		{name: "negative MarginBottom", change: func(d *MetaData) { d.MarginBottom = -5 }, wantParts: []string{"NewPDFGenerator", "MarginBottom", "-5"}},
-		// the font files live in the repository root, so from this package directory the font load fails in the PDF library
-		{name: "font files not found", change: func(d *MetaData) { d.FontName = "OpenSans" }, wantParts: []string{"NewPDFGenerator: set up PDF with font", `"OpenSans"`, "OpenSans-Regular.ttf"}},
+		{name: "negative DefaultLineWidth", change: func(d *MetaData) { d.DefaultLineWidth = -3 }, wantParts: []string{"NewPDFGenerator", "DefaultLineWidth", "-3"}},
 	}
 
 	for _, tt := range tests {
@@ -116,7 +123,7 @@ func TestGeneratorMethods_errorNamesFunctionAndValue(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core := newTestGenerator(t)
+			core := testGenerator(t)
 
 			tt.call(core)
 
@@ -131,12 +138,111 @@ func TestGeneratorMethods_errorNamesFunctionAndValue(t *testing.T) {
 	}
 }
 
+// generatorState is what a generator method can change: cursor, page, font size and line gap.
+type generatorState struct {
+	x, y     float64
+	page     int
+	fontSize float64
+	fontGapY float64
+}
+
+func stateOf(core *PDFGenerator) generatorState {
+	x, y := core.GetCursor()
+	return generatorState{x: x, y: y, page: core.GetCurrentPageNumber(), fontSize: core.GetFontSize(), fontGapY: core.GetFontGapY()}
+}
+
+func TestStrictErrorHandling_methodsChangeNothingOnceAnErrorIsSet(t *testing.T) {
+	calls := []struct {
+		name string
+		call func(core *PDFGenerator)
+	}{
+		{name: "PrintPdfText", call: func(c *PDFGenerator) { c.PrintPdfText("Summe", "", "L") }},
+		{name: "PrintLnPdfText", call: func(c *PDFGenerator) { c.PrintLnPdfText("Summe", "", "L") }},
+		{name: "NewLine", call: func(c *PDFGenerator) { c.NewLine(5) }},
+		{name: "PreviousLine", call: func(c *PDFGenerator) { c.PreviousLine(5) }},
+		{name: "PrintPdfTextFormatted", call: func(c *PDFGenerator) { c.PrintPdfTextFormatted("Summe", "", "LM", "", false, Color{}, 10, 40) }},
+		{name: "PrintTableHeader", call: func(c *PDFGenerator) { c.PrintTableHeader([]string{"Pos"}, []float64{20}, []string{"LM"}) }},
+		{name: "PrintTableBody", call: func(c *PDFGenerator) { c.PrintTableBody([][]string{{"a"}}, []float64{20}, []string{"LM"}) }},
+		{name: "PrintTableFooter", call: func(c *PDFGenerator) { c.PrintTableFooter([][]string{{"a"}}, []float64{20}, []string{"LM"}) }},
+		{name: "SetFontGapY", call: func(c *PDFGenerator) { c.SetFontGapY(5) }},
+		{name: "SetFontSize", call: func(c *PDFGenerator) { c.SetFontSize(20) }},
+		{name: "SetCursor", call: func(c *PDFGenerator) { c.SetCursor(60, 60) }},
+		{name: "SetUnsafeCursor", call: func(c *PDFGenerator) { c.SetUnsafeCursor(0.5, 0.5) }},
+		{name: "GoToPage", call: func(c *PDFGenerator) { c.GoToPage(1) }},
+	}
+
+	// secondPageGenerator returns a generator on the second of two pages with the cursor at (50, 50)
+	secondPageGenerator := func(t *testing.T, strict bool) *PDFGenerator {
+		t.Helper()
+
+		core, err := NewPDFGenerator(_defaultMetaData, strict, &_logger, func() {}, func(isLastPage bool) {})
+		if err != nil {
+			t.Fatalf("create generator: %v", err)
+		}
+		core.NewPage()
+		core.NewPage()
+		core.SetCursor(50, 50)
+
+		return core
+	}
+
+	for _, tt := range calls {
+		t.Run(tt.name+" changes the state without an error", func(t *testing.T) {
+			core := secondPageGenerator(t, true)
+			before := stateOf(core)
+
+			tt.call(core)
+
+			if err := core.GetError(); err != nil {
+				t.Fatalf("error = %v, want none", err)
+			}
+			if stateOf(core) == before {
+				t.Errorf("state %+v unchanged, so the call cannot show whether strict mode skips it", before)
+			}
+		})
+
+		t.Run(tt.name+" is skipped after an error", func(t *testing.T) {
+			core := secondPageGenerator(t, true)
+			earlier := errors.New("earlier error")
+			core.SetError(earlier)
+			before := stateOf(core)
+
+			tt.call(core)
+
+			if after := stateOf(core); after != before {
+				t.Errorf("state = %+v, want the state before the call %+v", after, before)
+			}
+			if err := core.GetError(); err != earlier {
+				t.Errorf("error = %v, want the earlier error", err)
+			}
+		})
+	}
+
+	t.Run("RegisterMimeImageToPdf is skipped after an error", func(t *testing.T) {
+		var downloads atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downloads.Add(1)
+			http.NotFound(w, r)
+		}))
+		defer server.Close()
+		imageURL, _ := url.Parse(server.URL + "/logo.png")
+		core := secondPageGenerator(t, true)
+		core.SetError(errors.New("earlier error"))
+
+		core.RegisterMimeImageToPdf(imageURL)
+
+		if got := downloads.Load(); got != 0 {
+			t.Errorf("image downloaded %d times, want 0", got)
+		}
+	})
+}
+
 func TestRegisterMimeImageToPdf_errors(t *testing.T) {
 	t.Run("download fails: wraps the HTTP client error", func(t *testing.T) {
 		server := httptest.NewServer(http.NotFoundHandler())
 		imageURL, _ := url.Parse(server.URL + "/logo.png")
 		server.Close()
-		core := newTestGenerator(t)
+		core := testGenerator(t)
 
 		core.RegisterMimeImageToPdf(imageURL)
 
@@ -155,7 +261,7 @@ func TestRegisterMimeImageToPdf_errors(t *testing.T) {
 		}))
 		defer server.Close()
 		imageURL, _ := url.Parse(server.URL + "/logo")
-		core := newTestGenerator(t)
+		core := testGenerator(t)
 
 		core.RegisterMimeImageToPdf(imageURL)
 
@@ -174,7 +280,7 @@ func TestPlaceRegisteredImageOnPage_invalidAlignNamesAlign(t *testing.T) {
 	}))
 	defer server.Close()
 	imageURL, _ := url.Parse(server.URL + "/logo.png")
-	core := newTestGenerator(t)
+	core := testGenerator(t)
 	name := core.RegisterMimeImageToPdf(imageURL)
 	if err := core.GetError(); err != nil {
 		t.Fatalf("register test image: %v", err)

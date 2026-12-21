@@ -12,87 +12,77 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// NewPDFGenerator construct and return a new PDFGenerator instance.
+// validUnits are the units of length MetaData.Unit accepts.
+var validUnits = map[string]bool{"pt": true, "mm": true, "cm": true, "in": true}
+
+// NewPDFGenerator creates a PDFGenerator from data. headerFunction and footerFunction print the header and footer of every page.
 //
-// MetaData is used for all necessary inputs.
-//
-// Set strictErrorHandling to true, to provide execution of any method, if a pdf internal error is set.
-// If strictErrorHandling is set to false, all methods are tried to execute executed, even if a pdf internal error is set.
-// This may cause the PDF internal error to be overwritten by a new error.
-// Use GetError() to get the current pdf internal error.
+// strictErrorHandling decides what the methods do once an error is set:
+// true makes every method return without doing anything, false lets every method still run.
+// Either way the first error is kept; GetError returns it.
 func NewPDFGenerator(data MetaData, strictErrorHandling bool, logger *zerolog.Logger, headerFunction func(), footerFunction func(isLastPage bool)) (gen *PDFGenerator, err error) {
 	// --> validate inputs
-	if data.FontGapY < 0 {
-		return nil, fmt.Errorf("NewPDFGenerator: FontGapY must not be negative, got %g", data.FontGapY)
-	}
 	if data.FontSize <= 0 {
 		return nil, fmt.Errorf("NewPDFGenerator: FontSize must be greater than 0, got %g", data.FontSize)
 	}
 
-	validUnits := map[string]bool{"pt": true, "mm": true, "cm": true, "in": true}
 	if !validUnits[data.Unit] {
 		return nil, fmt.Errorf("NewPDFGenerator: Unit must be pt, mm, cm or in, got %q", data.Unit)
 	}
 
-	if data.MarginLeft < 0 {
-		return nil, fmt.Errorf("NewPDFGenerator: MarginLeft must not be negative, got %g", data.MarginLeft)
+	nonNegativeFields := []struct {
+		name  string
+		value float64
+	}{
+		{name: "FontGapY", value: data.FontGapY},
+		{name: "MarginLeft", value: data.MarginLeft},
+		{name: "MarginTop", value: data.MarginTop},
+		{name: "MarginRight", value: data.MarginRight},
+		{name: "MarginBottom", value: data.MarginBottom},
+		{name: "DefaultLineWidth", value: data.DefaultLineWidth},
 	}
-
-	if data.MarginTop < 0 {
-		return nil, fmt.Errorf("NewPDFGenerator: MarginTop must not be negative, got %g", data.MarginTop)
-	}
-
-	if data.MarginRight < 0 {
-		return nil, fmt.Errorf("NewPDFGenerator: MarginRight must not be negative, got %g", data.MarginRight)
-	}
-
-	if data.MarginBottom < 0 {
-		return nil, fmt.Errorf("NewPDFGenerator: MarginBottom must not be negative, got %g", data.MarginBottom)
+	for _, field := range nonNegativeFields {
+		if field.value < 0 {
+			return nil, fmt.Errorf("NewPDFGenerator: %s must not be negative, got %g", field.name, field.value)
+		}
 	}
 	// <--
 
-	// create new PDF
-	pdf := fpdf.New("P", data.Unit, "A4", config.Pdf.FontDirectory)
-	if data.FontName == "OpenSans" {
-		pdf.AddUTF8Font("OpenSans", "", "OpenSans-Regular.ttf")
-		pdf.AddUTF8Font("OpenSans", "l", "OpenSans-Light.ttf")
-		pdf.AddUTF8Font("OpenSans", "i", "OpenSans-Italic.ttf")
-		pdf.AddUTF8Font("OpenSans", "b", "OpenSans-Bold.ttf")
-		pdf.AddUTF8Font("OpenSans", "m", "OpenSans-Medium.ttf")
+	pdf := fpdf.New(data.Orientation, data.Unit, data.PageSize, "")
+	if pdf.Err() {
+		return nil, fmt.Errorf("NewPDFGenerator: create PDF with page size %q and orientation %q: %w", data.PageSize, data.Orientation, pdf.Error())
+	}
+
+	if data.FontName == FontOpenSans {
+		if err := registerOpenSans(pdf, config.Pdf.FontDirectory); err != nil {
+			return nil, fmt.Errorf("NewPDFGenerator: set up PDF with font %q: %w", data.FontName, err)
+		}
 	}
 	pdf.SetFont(data.FontName, "", data.FontSize)
 	pdf.SetMargins(data.MarginLeft, data.MarginTop, data.MarginRight)
 	pdf.SetLineWidth(data.DefaultLineWidth)
 	pdf.SetDrawColor(int(data.DefaultLineColor.R), int(data.DefaultLineColor.G), int(data.DefaultLineColor.B))
-	pdf.SetHomeXY()
 	pdf.SetAutoPageBreak(true, data.MarginBottom)
-	//pdf.AliasNbPages("{entute}")
-	//pdf.SetHeaderFuncMode(, true)
-	//pdf.SetFooterFunc()
-
 	pdf.SetHeaderFuncMode(headerFunction, true)
 	pdf.SetFooterFuncLpi(footerFunction)
-	//pdf.SetFooterFunc(func() {
-	//	footerFunction(false)
-	//})
 	pdf.SetHomeXY()
 
 	if pdf.Err() {
 		return nil, fmt.Errorf("NewPDFGenerator: set up PDF with font %q: %w", data.FontName, pdf.Error())
 	}
 
-	// create new PDFGenerator instance
-	gen = new(PDFGenerator)
-	gen.logger = logger
-	pageWidth, pageHeight := pdf.GetPageSize()
-	gen.pdf = pdf
-	gen.data = data
-	gen.strictErrorHandling = strictErrorHandling
-	gen.maxSaveX = pageWidth - data.MarginRight
-	gen.maxSaveY = pageHeight - data.MarginBottom
-	gen.registeredImageTypes = map[string]string{}
+	return &PDFGenerator{
+		pdf:                  pdf,
+		data:                 data,
+		strictErrorHandling:  strictErrorHandling,
+		logger:               logger,
+		registeredImageTypes: map[string]string{},
+	}, nil
+}
 
-	return gen, pdf.Error()
+// skipOnError reports whether a method has to return without doing anything: strict error handling is on and an error is set.
+func (core *PDFGenerator) skipOnError() bool {
+	return core.strictErrorHandling && core.pdf.Err()
 }
 
 // PrintPdfText prints from the current cursor position a simple text cell in the PDF.
@@ -113,7 +103,7 @@ func NewPDFGenerator(data MetaData, strictErrorHandling bool, logger *zerolog.Lo
 //	"R" align the right side of the text to the current cursor position
 //	"C" align the center of the text to the current cursor position
 func (core *PDFGenerator) PrintPdfText(text string, styleStr string, alignStr string) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -158,7 +148,7 @@ func (core *PDFGenerator) PrintPdfText(text string, styleStr string, alignStr st
 func (core *PDFGenerator) checkStyle(function string, styleStr string, text string) bool {
 	variant := strings.NewReplacer("u", "", "s", "").Replace(strings.ToLower(styleStr))
 	validVariants, allowed := map[string]bool{"": true, "b": true, "i": true, "bi": true, "ib": true}, `"", "b", "i", "bi"`
-	if core.data.FontName == "OpenSans" {
+	if core.data.FontName == FontOpenSans {
 		validVariants, allowed = map[string]bool{"": true, "l": true, "i": true, "b": true, "m": true}, `"", "l", "i", "b", "m"`
 	}
 
@@ -212,7 +202,7 @@ func isCellAlign(alignStr string) bool {
 //	"R" align the right side of the text to the current cursor position, or
 //	"C" align the center of the text to the current cursor position.
 func (core *PDFGenerator) PrintLnPdfText(text string, styleStr string, alignStr string) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -233,7 +223,7 @@ func (core *PDFGenerator) PrintLnPdfText(text string, styleStr string, alignStr 
 	}
 	// <--
 
-	lines := core.extractLinesFromText(text)
+	lines := extractLinesFromText(text)
 	referenceX := core.pdf.GetX()
 
 	for _, line := range lines {
@@ -244,66 +234,53 @@ func (core *PDFGenerator) PrintLnPdfText(text string, styleStr string, alignStr 
 	}
 }
 
-// NewLine sets the cursor on the next line dependent on the given X-position.
-// (mostly use the start X-point of the current line.)
+// NewLine sets the cursor on the next line, one line of the current font size plus the line gap further down, at x oldX
+// (mostly the start x of the current line).
+// A line below the bottom margin is no error: the next print breaks the page.
 func (core *PDFGenerator) NewLine(oldX float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
-		return
-	}
-
-	// --> validate inputs
-	if oldX < 0 {
-		core.pdf.SetError(fmt.Errorf("NewLine: oldX must not be negative, got %g", oldX))
-		return
-	}
-	// <--
-
-	_, lineHeight := core.pdf.GetFontSize()
-	newY := core.pdf.GetY() + lineHeight + core.data.FontGapY
-	core.pdf.SetXY(oldX, newY)
+	core.moveLine("NewLine", oldX, 1)
 }
 
-// PreviousLine sets the cursor on the previous line dependent on the given X-position.
-// (mostly use the start X-point of the current line.)
+// PreviousLine sets the cursor on the previous line, one line of the current font size plus the line gap further up, at x oldX
+// (mostly the start x of the current line).
+// A line above the top margin is an error and leaves the cursor where it is.
 func (core *PDFGenerator) PreviousLine(oldX float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	core.moveLine("PreviousLine", oldX, -1)
+}
+
+// moveLine moves the cursor one line down (direction 1) or up (direction -1) and sets x to oldX.
+// function names the calling method in errors.
+func (core *PDFGenerator) moveLine(function string, oldX float64, direction float64) {
+	if core.skipOnError() {
 		return
 	}
 
 	// --> validate inputs
 	if oldX < 0 {
-		core.pdf.SetError(fmt.Errorf("PreviousLine: oldX must not be negative, got %g", oldX))
+		core.pdf.SetError(fmt.Errorf("%s: oldX must not be negative, got %g", function, oldX))
 		return
 	}
 	// <--
 
 	_, lineHeight := core.pdf.GetFontSize()
-	newY := core.pdf.GetY() - lineHeight - core.data.FontGapY
+	newY := core.pdf.GetY() + direction*lineHeight + direction*core.data.FontGapY
+
+	if direction < 0 && newY < core.data.MarginTop {
+		core.pdf.SetError(fmt.Errorf("%s: the line would start at y %.2f, above the top margin %.2f", function, newY, core.data.MarginTop))
+		return
+	}
+
 	core.pdf.SetXY(oldX, newY)
 }
 
-// extractLinesFromText split a string on newline character (\n) and return the parts as an array.
-// Prefixing whitespaces (ONLY " ")! will be automatically removed on each part.
-func (core *PDFGenerator) extractLinesFromText(text string) (textLines []string) {
-	textLines = strings.Split(text, "\n")
-
-	// remove prefixing whitespaces (" ") from eny line.
-	for i, line := range textLines {
-		whitespaceCounter := 0
-
-		for _, c := range line {
-			if c != 32 {
-				break
-			}
-			whitespaceCounter++
-		}
-
-		if whitespaceCounter > 0 {
-			textLines[i] = line[whitespaceCounter:]
-		}
+// extractLinesFromText splits text into its lines at "\n" and "\r\n" and removes the leading spaces of each line.
+func extractLinesFromText(text string) []string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimLeft(line, " ")
 	}
 
-	return textLines
+	return lines
 }
 
 // PrintPdfTextFormatted prints from the current cursor position a formatted text cell in the PDF
@@ -338,7 +315,7 @@ func (core *PDFGenerator) extractLinesFromText(text string) (textLines []string)
 //
 // cellWidth specifies the total width of the cell in the unit of measure specified in NewPDFGenerator().
 func (core *PDFGenerator) PrintPdfTextFormatted(text string, styleStr string, alignStr string, borderStr string, fill bool, backgroundColor Color, cellHeight float64, cellWidth float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -374,45 +351,39 @@ func (core *PDFGenerator) PrintPdfTextFormatted(text string, styleStr string, al
 	core.pdf.CellFormat(cellWidth, cellHeight, text, borderStr, 0, alignStr, fill, 0, "")
 }
 
-// DrawLine draw a user defines line between two points.
+// DrawLine draws a line between two points, in the MetaData's DefaultLineWidth and DefaultLineColor.
+// The cursor does not move.
 //
-// x1 and y1 defines the abscissa (x) and ordinate (y) cursor start point.
+// x1 and y1 define the abscissa (x) and ordinate (y) of the start point.
 //
-// x2 and y2 defines the abscissa (x) and ordinate (y) cursor end point.
+// x2 and y2 define the abscissa (x) and ordinate (y) of the end point.
 //
-// color specifies the color of the line.
-//
-// lineWith specifies the thinness of the line in the unit of measure specified in NewPDFGenerator().
+// Both points must lie on the page.
 func (core *PDFGenerator) DrawLine(x1 float64, y1 float64, x2 float64, y2 float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
 	// --> validate inputs
-	pageWidth, pageLength := core.pdf.GetPageSize()
-
-	if x1 < 0 || x1 > pageWidth {
-		core.pdf.SetError(fmt.Errorf("DrawLine: x1 %.2f is outside the page [0.00, %.2f]", x1, pageWidth))
-		return
-	}
-
-	if x2 < 0 || x2 > pageWidth {
-		core.pdf.SetError(fmt.Errorf("DrawLine: x2 %.2f is outside the page [0.00, %.2f]", x2, pageWidth))
-		return
-	}
-
-	if y1 < 0 || y1 > pageLength {
-		core.pdf.SetError(fmt.Errorf("DrawLine: y1 %.2f is outside the page [0.00, %.2f]", y1, pageLength))
-		return
-	}
-
-	if y2 < 0 || y2 > pageLength {
-		core.pdf.SetError(fmt.Errorf("DrawLine: y2 %.2f is outside the page [0.00, %.2f]", y2, pageLength))
+	pageWidth, pageHeight := core.pdf.GetPageSize()
+	if !core.checkInPage("DrawLine", "x1", x1, pageWidth) || !core.checkInPage("DrawLine", "x2", x2, pageWidth) ||
+		!core.checkInPage("DrawLine", "y1", y1, pageHeight) || !core.checkInPage("DrawLine", "y2", y2, pageHeight) {
 		return
 	}
 	// <--
 
 	core.pdf.Line(x1, y1, x2, y2)
+}
+
+// checkInPage sets an error naming the function, the coordinate and its value and returns false
+// when value lies outside [0, limit], limit being the page width or height.
+func (core *PDFGenerator) checkInPage(function string, coordinate string, value float64, limit float64) bool {
+	if value < 0 || value > limit {
+		core.pdf.SetError(fmt.Errorf("%s: %s %.2f is outside the page [0.00, %.2f]", function, coordinate, value, limit))
+		return false
+	}
+
+	return true
 }
 
 // RegisterMimeImageToPdf downloade a JPEG, PNG or GIF image (from mostly a Content Delivery Network (CDN)) URL
@@ -424,7 +395,7 @@ func (core *PDFGenerator) DrawLine(x1 float64, y1 float64, x2 float64, y2 float6
 //
 // return imageNameStr, the image identifier for placing the image on a pdf page.
 func (core *PDFGenerator) RegisterMimeImageToPdf(cdnUrl *url.URL) (imageNameStr string) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -474,7 +445,7 @@ func (core *PDFGenerator) RegisterMimeImageToPdf(cdnUrl *url.URL) (imageNameStr 
 //	"R" for align the right side of the image to the cursor, and
 //	"C" for align the center of the image to the cursor.
 func (core *PDFGenerator) PlaceRegisteredImageOnPage(imageNameStr string, alignStr string, scale float64) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -520,7 +491,7 @@ func (core *PDFGenerator) PlaceRegisteredImageOnPage(imageNameStr string, alignS
 //
 // columnWidth defines the width of each column. NOTE: in general use here the same widths as in PrintTableBody()
 func (core *PDFGenerator) PrintTableHeader(cells []string, columnWidth []float64, columnAlignStrings []string) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -563,7 +534,7 @@ func (core *PDFGenerator) PrintTableHeader(cells []string, columnWidth []float64
 //
 // E.g. in an invoice table, typically use "L" for all strings and "R" for salary.
 func (core *PDFGenerator) PrintTableBody(cells [][]string, columnWidths []float64, columnAlignStrings []string) {
-	if core.strictErrorHandling == true && core.pdf.Err() {
+	if core.skipOnError() {
 		return
 	}
 
@@ -590,7 +561,7 @@ func (core *PDFGenerator) PrintTableBody(cells [][]string, columnWidths []float6
 		var maxLines = 0
 
 		for _, cell := range row {
-			extractedItem := core.extractLinesFromText(cell)
+			extractedItem := extractLinesFromText(cell)
 			maxLines = int(math.Max(float64(maxLines), float64(len(extractedItem))))
 			extractedLines = append(extractedLines, extractedItem)
 		}
@@ -659,6 +630,10 @@ func (core *PDFGenerator) printTableBodyRow(extractedLines [][]string, currentLi
 //
 // E.g. in an invoice table, typically use "L" for all strings and "R" for salary.
 func (core *PDFGenerator) PrintTableFooter(cells [][]string, columnWidths []float64, columnAlignStrings []string) {
+	if core.skipOnError() {
+		return
+	}
+
 	// --> validate inputs
 	if len(columnWidths) != len(columnAlignStrings) {
 		core.pdf.SetError(fmt.Errorf("PrintTableFooter: columnWidths has %d entries, but columnAlignStrings has %d", len(columnWidths), len(columnAlignStrings)))
@@ -672,9 +647,6 @@ func (core *PDFGenerator) PrintTableFooter(cells [][]string, columnWidths []floa
 		}
 	}
 	// <--
-	if core.strictErrorHandling == true && core.pdf.Err() {
-		return
-	}
 
 	referenceX := core.pdf.GetX()
 	_, lineHeight := core.pdf.GetFontSize()
@@ -703,10 +675,13 @@ func (core *PDFGenerator) PrintTableFooter(cells [][]string, columnWidths []floa
 	}
 }
 
+// NewPage adds a page: it prints the footer of the current page, if there is one, and the header of the new page,
+// and sets the cursor to the top left margin. Once an error is set, it does nothing.
 func (core *PDFGenerator) NewPage() {
 	core.pdf.AddPage()
 }
 
+// ComputeStringLength returns the length of str in the current font and font size, in the unit of measure specified in NewPDFGenerator().
 func (core *PDFGenerator) ComputeStringLength(str string) (length float64) {
 	return core.pdf.GetStringWidth(str)
 }

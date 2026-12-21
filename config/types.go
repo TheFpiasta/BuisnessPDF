@@ -37,6 +37,7 @@ type queue struct {
 // pdf holds the settings of the PDF generation.
 type pdf struct {
 	// FontDirectory is the directory the OpenSans font files are loaded from, absolute or relative to the working directory.
+	// The files are read once per process.
 	FontDirectory string
 	// ShowDebugFrames draws the DIN 5008 field frames on every page, to check the layout.
 	ShowDebugFrames bool

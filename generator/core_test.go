@@ -2,10 +2,10 @@ package generator
 
 import (
 	"SimpleInvoice/config"
+	"math"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -14,33 +14,58 @@ import (
 var _logger = zerolog.New(zerolog.ConsoleWriter{Out: os.Stdout}).Level(zerolog.DebugLevel).With().Timestamp().Logger()
 
 func TestNewPDFGenerator(t *testing.T) {
-	type args struct {
-		data                MetaData
-		strictErrorHandling bool
+	if _, err := NewPDFGenerator(_defaultMetaData, false, &_logger, func() {}, func(isLastPage bool) {}); err != nil {
+		t.Errorf("NewPDFGenerator() error = %v, want none", err)
 	}
+}
+
+func TestNewPDFGenerator_pageSizeAndOrientation(t *testing.T) {
 	tests := []struct {
-		name    string
-		args    args
-		wantErr bool
+		name                  string
+		pageSize, orientation string
+		wantWidth, wantHeight float64 // in pt
 	}{
-		{
-			name: "no error",
-			args: args{
-				data:                _defaultMetaData,
-				strictErrorHandling: false,
-			},
-			wantErr: false,
-		},
+		// fpdf rounds A4 to 595.28 x 841.89 pt; ISO A4 is 210 x 297 mm, 595.276 x 841.890 pt
+		{name: "empty means A4 portrait", wantWidth: 595.28, wantHeight: 841.89},
+		{name: "US Letter portrait", pageSize: "Letter", orientation: "P", wantWidth: 612, wantHeight: 792},
+		{name: "US Letter landscape", pageSize: "letter", orientation: "Landscape", wantWidth: 792, wantHeight: 612},
+		{name: "A4 landscape", pageSize: "A4", orientation: "L", wantWidth: 841.89, wantHeight: 595.28},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := NewPDFGenerator(tt.args.data, tt.args.strictErrorHandling, &_logger, func() {}, func(isLastPage bool) {})
+			data := _defaultMetaData
+			data.Unit = "pt"
+			data.PageSize = tt.pageSize
+			data.Orientation = tt.orientation
+			core := generatorFor(t, data)
 
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewPDFGenerator() error = %v, wantErr %v", err, tt.wantErr)
-				return
+			if width, height := core.GetPdf().GetPageSize(); width != tt.wantWidth || height != tt.wantHeight {
+				t.Errorf("page size = %v x %v pt, want %v x %v pt", width, height, tt.wantWidth, tt.wantHeight)
 			}
+		})
+	}
+}
 
+func TestNewPDFGenerator_unknownPageSizeOrOrientationNamesBoth(t *testing.T) {
+	tests := []struct {
+		name                  string
+		pageSize, orientation string
+		wantParts             []string
+	}{
+		{name: "unknown page size", pageSize: "B9", wantParts: []string{"NewPDFGenerator", `page size "B9"`, "unknown page size b9"}},
+		{name: "unknown orientation", orientation: "X", wantParts: []string{"NewPDFGenerator", `orientation "X"`, "incorrect orientation: x"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := _defaultMetaData
+			data.PageSize = tt.pageSize
+			data.Orientation = tt.orientation
+
+			_, err := NewPDFGenerator(data, false, &_logger, func() {}, func(isLastPage bool) {})
+
+			assertMessage(t, err, tt.wantParts...)
 		})
 	}
 }
@@ -62,7 +87,7 @@ func TestNewPDFGenerator_loadsOpenSansFromTheConfiguredFontDirectory(t *testing.
 	}
 	setFontDirectory(t, fontDirectory)
 	data := _defaultMetaData
-	data.FontName = "OpenSans"
+	data.FontName = FontOpenSans
 
 	_, err = NewPDFGenerator(data, false, &_logger, func() {}, func(isLastPage bool) {})
 
@@ -75,14 +100,11 @@ func TestNewPDFGenerator_missingFontDirectoryNamesTheFontPath(t *testing.T) {
 	missingDirectory := filepath.Join(t.TempDir(), "no-fonts")
 	setFontDirectory(t, missingDirectory)
 	data := _defaultMetaData
-	data.FontName = "OpenSans"
+	data.FontName = FontOpenSans
 
 	_, err := NewPDFGenerator(data, false, &_logger, func() {}, func(isLastPage bool) {})
 
-	want := filepath.Join(missingDirectory, "OpenSans-Regular.ttf")
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("error %v does not name the font path %s", err, want)
-	}
+	assertMessage(t, err, `NewPDFGenerator: set up PDF with font "OpenSans"`, filepath.Join(missingDirectory, "OpenSans-Regular.ttf"))
 }
 
 // tableRowHeight is the height of one table row for _defaultMetaData:
@@ -94,7 +116,7 @@ func assertCursor(t *testing.T, core *PDFGenerator, wantX float64, wantY float64
 	t.Helper()
 
 	const epsilon = 1e-9
-	if x, y := core.GetCursor(); x-wantX > epsilon || wantX-x > epsilon || y-wantY > epsilon || wantY-y > epsilon {
+	if x, y := core.GetCursor(); math.Abs(x-wantX) > epsilon || math.Abs(y-wantY) > epsilon {
 		t.Errorf("cursor = (%v, %v), want (%v, %v)", x, y, wantX, wantY)
 	}
 }
@@ -110,7 +132,7 @@ func TestPDFGenerator_DrawLine(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core := newTestGenerator(t)
+			core := testGenerator(t)
 			startX, startY := core.GetCursor()
 
 			core.DrawLine(tt.x1, tt.y1, tt.x2, tt.y2)
@@ -128,49 +150,38 @@ func TestPDFGenerator_NewLine(t *testing.T) {
 		oldX float64
 	}
 	tests := []struct {
-		name    string
-		data    MetaData
-		args    args
-		wantErr bool
+		name     string
+		fontSize float64
+		args     args
+		wantErr  bool
 	}{
 		{
-			name:    "default",
-			data:    _defaultMetaData,
-			args:    args{oldX: 15.3},
-			wantErr: false,
+			name:     "default",
+			fontSize: _defaultMetaData.FontSize,
+			args:     args{oldX: 15.3},
+			wantErr:  false,
 		},
 		{
-			name: "font size * 3.14159",
-			data: MetaData{
-				FontName:     _defaultMetaData.FontName,
-				FontGapY:     _defaultMetaData.FontGapY,
-				FontSize:     _defaultMetaData.FontSize * 3.14159,
-				MarginLeft:   _defaultMetaData.MarginLeft,
-				MarginTop:    _defaultMetaData.MarginTop,
-				MarginRight:  _defaultMetaData.MarginRight,
-				MarginBottom: _defaultMetaData.MarginBottom,
-				Unit:         _defaultMetaData.Unit,
-			},
-			args:    args{oldX: 15.3},
-			wantErr: false,
+			name:     "font size * 3.14159",
+			fontSize: _defaultMetaData.FontSize * 3.14159,
+			args:     args{oldX: 15.3},
+			wantErr:  false,
 		},
 		{
-			name:    "to small old x",
-			data:    _defaultMetaData,
-			args:    args{oldX: -0.1},
-			wantErr: true,
+			name:     "too small old x",
+			fontSize: _defaultMetaData.FontSize,
+			args:     args{oldX: -0.1},
+			wantErr:  true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, err := NewPDFGenerator(tt.data, false, &_logger, func() {}, func(isLastPage bool) {})
-			if err != nil {
-				t.Errorf("init core error\n%s", err.Error())
-				return
-			}
+			data := _defaultMetaData
+			data.FontSize = tt.fontSize
+			core := generatorFor(t, data)
 
 			_, lineHeight := core.pdf.GetFontSize()
-			wantNewY := tt.data.FontGapY + core.pdf.GetY() + lineHeight
+			wantNewY := data.FontGapY + core.pdf.GetY() + lineHeight
 			wantX := tt.args.oldX
 
 			core.NewLine(tt.args.oldX)
@@ -187,6 +198,72 @@ func TestPDFGenerator_NewLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPDFGenerator_lineMovesAtTheMargins(t *testing.T) {
+	// in pt a line is exactly as tall as the font size: 8 pt text plus a 2 pt gap is a 10 pt line step
+	data := _defaultMetaData
+	data.Unit = "pt"
+	data.FontSize = 8
+	data.FontGapY = 2
+	data.MarginTop = 10
+
+	t.Run("PreviousLine onto the top margin is allowed", func(t *testing.T) {
+		core := generatorFor(t, data)
+		core.SetCursor(30, 20)
+
+		core.PreviousLine(30)
+
+		if err := core.GetError(); err != nil {
+			t.Fatalf("PreviousLine() error = %v", err)
+		}
+		assertCursor(t, core, 30, 10)
+	})
+
+	t.Run("PreviousLine above the top margin is an error and keeps the cursor", func(t *testing.T) {
+		core := generatorFor(t, data)
+		core.SetCursor(30, 19.5)
+
+		core.PreviousLine(30)
+
+		assertMessage(t, core.GetError(), "PreviousLine", "y 9.50", "top margin 10.00")
+		assertCursor(t, core, 30, 19.5)
+	})
+
+	t.Run("PreviousLine from near the page top does not wrap to the page bottom", func(t *testing.T) {
+		core := generatorFor(t, data)
+		core.SetUnsafeCursor(30, 2)
+
+		core.PreviousLine(30)
+
+		assertMessage(t, core.GetError(), "PreviousLine", "y -8.00")
+		assertCursor(t, core, 30, 2)
+	})
+
+	t.Run("NewLine below the bottom margin is no error, the next print breaks the page", func(t *testing.T) {
+		core := generatorFor(t, data)
+		_, pageHeight := core.GetPdf().GetPageSize()
+		core.SetUnsafeCursor(30, pageHeight-5)
+
+		core.NewLine(30)
+
+		if err := core.GetError(); err != nil {
+			t.Fatalf("NewLine() error = %v", err)
+		}
+		assertCursor(t, core, 30, pageHeight+5)
+	})
+
+	t.Run("NewLine from above the top margin is no error", func(t *testing.T) {
+		core := generatorFor(t, data)
+		core.SetUnsafeCursor(30, 0)
+
+		core.NewLine(30)
+
+		if err := core.GetError(); err != nil {
+			t.Fatalf("NewLine() error = %v", err)
+		}
+		assertCursor(t, core, 30, 10)
+	})
 }
 
 func TestPDFGenerator_PrintLnPdfText(t *testing.T) {
@@ -496,7 +573,7 @@ func TestPDFGenerator_PrintTableBody(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core := newTestGenerator(t)
+			core := testGenerator(t)
 			startX, startY := core.GetCursor()
 
 			core.PrintTableBody(tt.cells, widths, aligns)
@@ -522,7 +599,7 @@ func TestPDFGenerator_PrintTableFooter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core := newTestGenerator(t)
+			core := testGenerator(t)
 			startX, startY := core.GetCursor()
 
 			core.PrintTableFooter(tt.cells, widths, aligns)
@@ -547,7 +624,7 @@ func TestPDFGenerator_PrintTableHeader(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core := newTestGenerator(t)
+			core := testGenerator(t)
 			startX, startY := core.GetCursor()
 
 			core.PrintTableHeader(tt.cells, tt.widths, tt.aligns)
@@ -560,53 +637,23 @@ func TestPDFGenerator_PrintTableHeader(t *testing.T) {
 	}
 }
 
-func TestPDFGenerator_extractLinesFromText(t *testing.T) {
-	type args struct {
-		text string
-	}
+func TestExtractLinesFromText(t *testing.T) {
 	tests := []struct {
 		name          string
-		data          MetaData
-		args          args
+		text          string
 		wantTextLines []string
 	}{
-		{
-			name:          "default",
-			data:          _defaultMetaData,
-			args:          args{text: "Hi\nFrom \nThe\n Test \n !!!1!11\n"},
-			wantTextLines: []string{"Hi", "From ", "The", "Test ", "!!!1!11", ""},
-		},
-		{
-			name:          "nothing to do",
-			data:          _defaultMetaData,
-			args:          args{text: ""},
-			wantTextLines: []string{""},
-		},
-		{
-			name:          "only \\n",
-			data:          _defaultMetaData,
-			args:          args{text: "\n"},
-			wantTextLines: []string{"", ""},
-		},
+		{name: "default", text: "Hi\nFrom \nThe\n Test \n !!!1!11\n", wantTextLines: []string{"Hi", "From ", "The", "Test ", "!!!1!11", ""}},
+		{name: "nothing to do", text: "", wantTextLines: []string{""}},
+		{name: "only \\n", text: "\n", wantTextLines: []string{"", ""}},
+		{name: "Windows line ends", text: "Zeile 1\r\n  Zeile 2\r\n", wantTextLines: []string{"Zeile 1", "Zeile 2", ""}},
+		{name: "Windows and Unix line ends mixed", text: "a\nb\r\nc", wantTextLines: []string{"a", "b", "c"}},
+		{name: "only spaces are removed, a leading tab stays", text: "\t a", wantTextLines: []string{"\t a"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, err := NewPDFGenerator(tt.data, false, &_logger, func() {}, func(isLastPage bool) {})
-			if err != nil {
-				t.Errorf("init core error\n%s", err.Error())
-				return
-			}
-
-			if gotTextLines := core.extractLinesFromText(tt.args.text); !reflect.DeepEqual(gotTextLines, tt.wantTextLines) {
-				var gotTmp []string
-				var wantTmp []string
-				for _, line := range gotTextLines {
-					gotTmp = append(gotTmp, "\""+line+"\"")
-				}
-				for _, line := range tt.wantTextLines {
-					wantTmp = append(wantTmp, "\""+line+"\"")
-				}
-				t.Errorf("extractLinesFromText() = \n%v, want \n%v", "["+strings.Join(gotTmp, ", ")+"]", "["+strings.Join(wantTmp, ", ")+"]")
+			if gotTextLines := extractLinesFromText(tt.text); !slices.Equal(gotTextLines, tt.wantTextLines) {
+				t.Errorf("extractLinesFromText(%q) = %q, want %q", tt.text, gotTextLines, tt.wantTextLines)
 			}
 		})
 	}
@@ -625,7 +672,7 @@ func TestPDFGenerator_printTableBodyRow(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core := newTestGenerator(t)
+			core := testGenerator(t)
 			const referenceX, rowHeight = 5.0, 4.0
 			core.SetCursor(30, 40)
 

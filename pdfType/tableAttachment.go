@@ -50,7 +50,7 @@ func (t *TableAttachment) GeneratePDF() (*fpdf.Fpdf, error) {
 
 	pdfGen, err := generator.NewPDFGenerator(
 		generator.MetaData{
-			FontName:         "OpenSans",
+			FontName:         generator.FontOpenSans,
 			FontGapY:         1.3,
 			FontSize:         din5008a.FontSize10,
 			MarginLeft:       din5008a.BodyStartX,
