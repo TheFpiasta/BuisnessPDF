@@ -6,6 +6,7 @@ import (
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"codeberg.org/go-pdf/fpdf"
 	"github.com/rs/zerolog"
@@ -150,13 +151,9 @@ func (t *TableAttachment) printTimeInfo() {
 }
 
 func (t *TableAttachment) printTable() {
-	var columnWidth = getColumnWithFromPercentage(t.pdfGen, t.data.ColumnPercentages)
-	var cellAlign []string
-
-	for range t.data.ColumnPercentages {
-		cellAlign = append(cellAlign, "LM")
-	}
+	var columnWidth = columnWidthsFromPercentages(t.pdfGen, t.data.ColumnPercentages)
+	var cellAlign = slices.Repeat([]string{"LM"}, len(t.data.ColumnPercentages))
 
 	t.pdfGen.PrintTableHeader(t.data.TableHeader, columnWidth, cellAlign)
-	t.pdfGen.PrintTableBody(t.data.TableData, columnWidth, cellAlign)
+	t.pdfGen.PrintTableBody(t.data.TableData, columnWidth, cellAlign, t.data.TableHeader...)
 }

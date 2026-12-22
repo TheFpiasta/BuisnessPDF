@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -266,154 +268,6 @@ func TestPDFGenerator_lineMovesAtTheMargins(t *testing.T) {
 	})
 }
 
-func TestPDFGenerator_PrintLnPdfText(t *testing.T) {
-	type args struct {
-		text     string
-		styleStr string
-		alignStr string
-	}
-
-	tests := []struct {
-		name    string
-		data    MetaData
-		args    args
-		wantErr bool
-	}{
-		{
-			name: "normal print",
-			data: _defaultMetaData,
-			args: args{
-				text:     "Test abc",
-				styleStr: "b",
-				alignStr: "L",
-			},
-			wantErr: false,
-		},
-		{
-			name: "no text",
-			data: _defaultMetaData,
-			args: args{
-				text:     "Test abc",
-				styleStr: "b",
-				alignStr: "L",
-			},
-			wantErr: true,
-		},
-		{
-			name: "long text",
-			data: _defaultMetaData,
-			args: args{
-				text: "Lorem ipsum dolor sit amet, consetetur sadipscing elitr, " +
-					"sed diam nonumy eirmod tempor invidunt ut labore et dolore magna aliquyam erat, " +
-					"sed diam voluptua. At vero eos et accusam et justo duo dolores et ea rebum. " +
-					"Stet clita kasd gubergren, no sea takimata sanctus est Lorem ipsum dolor sit amet.",
-				styleStr: "b",
-				alignStr: "L",
-			},
-			wantErr: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			core, err := NewPDFGenerator(tt.data, false, &_logger, func() {}, func(isLastPage bool) {})
-			if err != nil {
-				t.Errorf("init core error\n%s", err.Error())
-				return
-			}
-
-			wantX, wantY := core.pdf.GetXY()
-			_, lineHeight := core.pdf.GetFontSize()
-			wantY += lineHeight + core.data.FontGapY
-
-			core.PrintLnPdfText(tt.args.text, tt.args.styleStr, tt.args.alignStr)
-			if core.GetError() != nil && !tt.wantErr {
-				t.Error(err.Error())
-				return
-			}
-
-			gotX, gotY := core.pdf.GetXY()
-
-			if wantX != gotX || wantY != gotY {
-				t.Errorf("PrintLnPdfText() got x y = %v %v, want %v %v", gotX, gotY, wantX, wantY)
-			}
-		})
-	}
-}
-
-func TestPDFGenerator_PrintPdfText(t *testing.T) {
-	type args struct {
-		text     string
-		styleStr string
-		alignStr string
-	}
-
-	tests := []struct {
-		name    string
-		data    MetaData
-		args    args
-		wantErr bool
-	}{
-		{
-			name: "normal print",
-			data: _defaultMetaData,
-			args: args{
-				text:     "Test abc",
-				styleStr: "b",
-				alignStr: "L",
-			},
-			wantErr: false,
-		},
-		{
-			name: "no text",
-			data: _defaultMetaData,
-			args: args{
-				text:     "Test abc",
-				styleStr: "b",
-				alignStr: "L",
-			},
-			wantErr: true,
-		},
-		{
-			name: "long text",
-			data: _defaultMetaData,
-			args: args{
-				text: "Lorem ipsum dolor sit amet, consetetur sadipscing elitr, " +
-					"sed diam nonumy eirmod tempor invidunt ut labore et dolore magna aliquyam erat, " +
-					"sed diam voluptua. At vero eos et accusam et justo duo dolores et ea rebum. " +
-					"Stet clita kasd gubergren, no sea takimata sanctus est Lorem ipsum dolor sit amet.",
-				styleStr: "b",
-				alignStr: "L",
-			},
-			wantErr: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			core, err := NewPDFGenerator(tt.data, false, &_logger, func() {}, func(isLastPage bool) {})
-			if err != nil {
-				t.Errorf("init core error\n%s", err.Error())
-				return
-			}
-
-			currentX, currentY := core.pdf.GetXY()
-
-			core.PrintPdfText(tt.args.text, tt.args.styleStr, tt.args.alignStr)
-			if core.GetError() != nil && !tt.wantErr {
-				t.Error(err.Error())
-				return
-			}
-
-			gotX, gotY := core.pdf.GetXY()
-
-			if currentX >= gotX || currentY != gotY {
-				t.Errorf("PrintLnPdfText() got x y = %v %v, want x > %v and y = %v", gotX, gotY, currentX, currentY)
-			}
-		})
-	}
-}
-
 func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 	type args struct {
 		text            string
@@ -427,13 +281,11 @@ func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 	}
 	tests := []struct {
 		name    string
-		data    MetaData
 		args    args
 		wantErr bool
 	}{
 		{
 			name: "normal print",
-			data: _defaultMetaData,
 			args: args{
 				text:            "Test abc",
 				styleStr:        "b",
@@ -447,10 +299,9 @@ func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "no text",
-			data: _defaultMetaData,
+			name: "no text prints the empty cell",
 			args: args{
-				text:            "Test abc",
+				text:            "",
 				styleStr:        "b",
 				alignStr:        "L",
 				borderStr:       "",
@@ -462,13 +313,9 @@ func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "long text",
-			data: _defaultMetaData,
+			name: "long text stays one cell",
 			args: args{
-				text: "Lorem ipsum dolor sit amet, consetetur sadipscing elitr, " +
-					"sed diam nonumy eirmod tempor invidunt ut labore et dolore magna aliquyam erat, " +
-					"sed diam voluptua. At vero eos et accusam et justo duo dolores et ea rebum. " +
-					"Stet clita kasd gubergren, no sea takimata sanctus est Lorem ipsum dolor sit amet.",
+				text:            loremIpsum,
 				styleStr:        "b",
 				alignStr:        "L",
 				borderStr:       "L",
@@ -481,7 +328,6 @@ func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 		},
 		{
 			name: "lower-case border letters",
-			data: _defaultMetaData,
 			args: args{
 				text:            "Test",
 				styleStr:        "",
@@ -496,7 +342,6 @@ func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 		},
 		{
 			name: "wrong cellHeight",
-			data: _defaultMetaData,
 			args: args{
 				text:            "Test",
 				styleStr:        "",
@@ -511,7 +356,6 @@ func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 		},
 		{
 			name: "wrong cellWidth",
-			data: _defaultMetaData,
 			args: args{
 				text:            "Test",
 				styleStr:        "",
@@ -528,30 +372,24 @@ func TestPDFGenerator_PrintPdfTextFormatted(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			core, err := NewPDFGenerator(tt.data, false, &_logger, func() {}, func(isLastPage bool) {})
-			if err != nil {
-				t.Errorf("init core error\n%s", err.Error())
-				return
-			}
-
-			wantX, wantY := core.pdf.GetXY()
-			wantX += tt.args.cellWidth
+			core := testGenerator(t)
+			startX, startY := core.GetCursor()
 
 			core.PrintPdfTextFormatted(tt.args.text, tt.args.styleStr, tt.args.alignStr, tt.args.borderStr, tt.args.fill, tt.args.backgroundColor, tt.args.cellHeight, tt.args.cellWidth)
-			if core.GetError() != nil && !tt.wantErr {
-				t.Error(err.Error())
+
+			err := core.GetError()
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("PrintPdfTextFormatted() set no error, want one")
+				}
+				assertCursor(t, core, startX, startY)
 				return
 			}
-
-			if core.GetError() != nil && tt.wantErr {
-				return
+			if err != nil {
+				t.Fatalf("PrintPdfTextFormatted() error = %v", err)
 			}
-
-			gotX, gotY := core.pdf.GetXY()
-
-			if wantX != gotX || wantY != gotY {
-				t.Errorf("PrintLnPdfText() got x y = %v %v, want %v %v", gotX, gotY, wantX, wantY)
-			}
+			// a cell moves the cursor to its right edge, also when its text is wider than the cell
+			assertCursor(t, core, startX+tt.args.cellWidth, startY)
 		})
 	}
 }
@@ -637,6 +475,148 @@ func TestPDFGenerator_PrintTableHeader(t *testing.T) {
 	}
 }
 
+func TestTableFunctions_cellTextBreaksAtLineBreaksAndWrapsIntoItsColumn(t *testing.T) {
+	const fontSize = 12
+	rowHeight := fontSize*mmPerPt + 2*_defaultMetaData.FontGapY
+	widths := []float64{30, 40}
+	aligns := []string{"LM", "LM"}
+	const longCell = "sed diam nonumy eirmod tempor invidunt ut labore et dolore"
+	functions := []struct {
+		name     string
+		print    func(core *PDFGenerator, row []string)
+		boldText bool
+	}{
+		{name: "PrintTableHeader", print: func(c *PDFGenerator, row []string) { c.PrintTableHeader(row, widths, aligns) }, boldText: true},
+		{name: "PrintTableBody", print: func(c *PDFGenerator, row []string) { c.PrintTableBody([][]string{row}, widths, aligns) }},
+		// a single footer row is the total row, printed bold
+		{name: "PrintTableFooter", print: func(c *PDFGenerator, row []string) { c.PrintTableFooter([][]string{row}, widths, aligns) }, boldText: true},
+	}
+
+	for _, function := range functions {
+		t.Run(function.name, func(t *testing.T) {
+			core := testGenerator(t)
+			core.SetFontSize(fontSize)
+			core.SetCursor(20, 30)
+
+			function.print(core, []string{"Datum\nBeginn", longCell})
+
+			if err := core.GetError(); err != nil {
+				t.Fatalf("%s() error = %v", function.name, err)
+			}
+			_, cursorY := core.GetCursor()
+			if function.boldText {
+				core.GetPdf().SetFont(_defaultMetaData.FontName, "B", fontSize)
+			}
+			cellMargin := core.GetPdf().GetCellMargin()
+			var firstColumn, secondColumn []printedText
+			for _, text := range printedTexts(t, core) {
+				if text.x*mmPerPt < 20+widths[0] {
+					firstColumn = append(firstColumn, text)
+				} else {
+					secondColumn = append(secondColumn, text)
+				}
+			}
+
+			if len(firstColumn) != 2 || firstColumn[0].text != "Datum" || firstColumn[1].text != "Beginn" {
+				t.Fatalf("first column printed %q, want the lines Datum and Beginn", textsOf(firstColumn))
+			}
+			assertNear(t, "line step of the first column in mm", (firstColumn[0].y-firstColumn[1].y)*mmPerPt, rowHeight, pdfPositionTolerance*mmPerPt)
+			// the text of a left-aligned cell starts one cell margin inside the cell
+			assertWrappedLines(t, core, secondColumn, longCell, 20+widths[0]+cellMargin, widths[1]-2*cellMargin, rowHeight)
+			assertNear(t, "cursor y", cursorY, 30+float64(len(secondColumn))*rowHeight, 1e-9)
+		})
+	}
+}
+
+// setRepeatTableHeader sets the configured table header repeat for the duration of the test.
+func setRepeatTableHeader(t *testing.T, repeat bool) {
+	t.Helper()
+
+	previous := config.Pdf.RepeatTableHeader
+	config.Pdf.RepeatTableHeader = repeat
+	t.Cleanup(func() { config.Pdf.RepeatTableHeader = previous })
+}
+
+func TestPrintTableBody_repeatedHeader(t *testing.T) {
+	header := []string{"Pos", "Text"}
+	widths := []float64{20, 60}
+	aligns := []string{"LM", "LM"}
+	// 60 rows of two lines at 12 pt need about 750 mm, several A4 pages
+	var rows [][]string
+	for r := range 60 {
+		rows = append(rows, []string{"r" + strconv.Itoa(r), "r" + strconv.Itoa(r) + " a\nr" + strconv.Itoa(r) + " b"})
+	}
+
+	// printTable prints the header and the rows from the top of the first page and returns the texts per page.
+	printTable := func(t *testing.T, repeatedHeader ...string) [][]printedText {
+		t.Helper()
+
+		core := testGenerator(t)
+		core.SetFontSize(12)
+		core.PrintTableHeader(header, widths, aligns)
+		core.PrintTableBody(rows, widths, aligns, repeatedHeader...)
+		if err := core.GetError(); err != nil {
+			t.Fatalf("PrintTableBody() error = %v", err)
+		}
+
+		pages := printedPages(t, core)
+		if len(pages) < 2 {
+			t.Fatalf("table has %d page(s), want several", len(pages))
+		}
+		return pages
+	}
+
+	// headerCount counts the printed header cells "Pos".
+	headerCount := func(pages [][]printedText) int {
+		count := 0
+		for _, page := range pages {
+			for _, text := range page {
+				if text.text == "Pos" {
+					count++
+				}
+			}
+		}
+		return count
+	}
+
+	t.Run("switched on, every page starts with the header and keeps each row whole", func(t *testing.T) {
+		setRepeatTableHeader(t, true)
+
+		pages := printTable(t, header...)
+
+		if got := headerCount(pages); got != len(pages) {
+			t.Errorf("header printed %d times on %d pages, want once per page", got, len(pages))
+		}
+		for p, page := range pages {
+			if got := textsOf(page[:2]); !slices.Equal(got, header) {
+				t.Errorf("page %d starts with %q, want the header %q", p+1, got, header)
+			}
+			for _, text := range page {
+				// each row's second cell prints "r<N> a" and "r<N> b", the first cell "r<N>"
+				if row, isFirstLine := strings.CutSuffix(text.text, " a"); isFirstLine && !slices.Contains(textsOf(page), row+" b") {
+					t.Errorf("row %s is split: its line %q is on page %d without its second line", row, text.text, p+1)
+				}
+			}
+		}
+	})
+
+	t.Run("switched off, the header is printed once", func(t *testing.T) {
+		setRepeatTableHeader(t, false)
+
+		if got := headerCount(printTable(t, header...)); got != 1 {
+			t.Errorf("header printed %d times, want once", got)
+		}
+	})
+
+	t.Run("switched on without a header, nothing is repeated", func(t *testing.T) {
+		setRepeatTableHeader(t, true)
+
+		if got := headerCount(printTable(t)); got != 1 {
+			t.Errorf("header printed %d times, want once (by PrintTableHeader)", got)
+		}
+	})
+}
+
 func TestExtractLinesFromText(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -655,33 +635,6 @@ func TestExtractLinesFromText(t *testing.T) {
 			if gotTextLines := extractLinesFromText(tt.text); !slices.Equal(gotTextLines, tt.wantTextLines) {
 				t.Errorf("extractLinesFromText(%q) = %q, want %q", tt.text, gotTextLines, tt.wantTextLines)
 			}
-		})
-	}
-}
-
-func TestPDFGenerator_printTableBodyRow(t *testing.T) {
-	tests := []struct {
-		name           string
-		extractedLines [][]string
-		currentLine    int
-		maxItems       int
-	}{
-		{name: "first line of a single-line row", extractedLines: [][]string{{"a"}, {"b"}}, currentLine: 0, maxItems: 1},
-		{name: "middle line of a three-line row", extractedLines: [][]string{{"a", "b", "c"}, {"d"}}, currentLine: 1, maxItems: 3},
-		{name: "line beyond a shorter cell prints the cell empty", extractedLines: [][]string{{"a", "b", "c"}, {"d"}}, currentLine: 2, maxItems: 3},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			core := testGenerator(t)
-			const referenceX, rowHeight = 5.0, 4.0
-			core.SetCursor(30, 40)
-
-			core.printTableBodyRow(tt.extractedLines, tt.currentLine, tt.maxItems, []string{"LM", "LM"}, rowHeight, []float64{20, 30}, referenceX)
-
-			if err := core.GetError(); err != nil {
-				t.Fatalf("printTableBodyRow() error = %v", err)
-			}
-			assertCursor(t, core, referenceX, 40+rowHeight)
 		})
 	}
 }

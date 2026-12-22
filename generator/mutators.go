@@ -95,6 +95,13 @@ func (core *PDFGenerator) SetFontSize(textSize float64) {
 	core.pdf.SetFontSize(textSize)
 }
 
+// GetLineStep returns the distance NewLine and PreviousLine move: one line of the current font size plus the line gap,
+// in the unit of measure specified in NewPDFGenerator().
+func (core *PDFGenerator) GetLineStep() float64 {
+	_, lineHeight := core.pdf.GetFontSize()
+	return lineHeight + core.data.FontGapY
+}
+
 // GetCursor returns the abscissa (x) and ordinate (y) cursor point
 func (core *PDFGenerator) GetCursor() (x float64, y float64) {
 	return core.pdf.GetXY()
@@ -109,22 +116,32 @@ func (core *PDFGenerator) SetCursor(x float64, y float64) {
 	}
 
 	// --> validate inputs
-	pageWidth, pageHeight := core.pdf.GetPageSize()
-	maxX := pageWidth - core.data.MarginRight
-	maxY := pageHeight - core.data.MarginBottom
+	left, right, top, bottom := core.printableArea()
 
-	if x < core.data.MarginLeft || x > maxX {
-		core.pdf.SetError(fmt.Errorf("SetCursor: x %.2f is outside the printable area [%.2f, %.2f]", x, core.data.MarginLeft, maxX))
+	if x < left || x > right {
+		core.pdf.SetError(fmt.Errorf("SetCursor: x %.2f is outside the printable area [%.2f, %.2f]", x, left, right))
 		return
 	}
 
-	if y < core.data.MarginTop || y > maxY {
-		core.pdf.SetError(fmt.Errorf("SetCursor: y %.2f is outside the printable area [%.2f, %.2f]", y, core.data.MarginTop, maxY))
+	if y < top || y > bottom {
+		core.pdf.SetError(fmt.Errorf("SetCursor: y %.2f is outside the printable area [%.2f, %.2f]", y, top, bottom))
 		return
 	}
 	// <--
 
 	core.pdf.SetXY(x, y)
+}
+
+// printableArea returns the edges of the area inside the margins, in the unit of measure specified in NewPDFGenerator().
+func (core *PDFGenerator) printableArea() (left float64, right float64, top float64, bottom float64) {
+	pageWidth, pageHeight := core.pdf.GetPageSize()
+	return core.data.MarginLeft, pageWidth - core.data.MarginRight, core.data.MarginTop, pageHeight - core.data.MarginBottom
+}
+
+// GetPrintableWidth returns the width between the left and the right margin, in the unit of measure specified in NewPDFGenerator().
+func (core *PDFGenerator) GetPrintableWidth() float64 {
+	left, right, _, _ := core.printableArea()
+	return right - left
 }
 
 // SetUnsafeCursor set manual the abscissa (x) and ordinate (y) reference point

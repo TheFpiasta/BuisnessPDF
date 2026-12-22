@@ -4,6 +4,7 @@ import (
 	"SimpleInvoice/generator"
 	din5008a "SimpleInvoice/norms/letter/din-5008-a"
 	"fmt"
+
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -21,11 +22,13 @@ func germanNumber[T float64 | int](n T) string {
 	}
 }
 
-func getCellWith(pdfGen *generator.PDFGenerator, percent float64) float64 {
-	maxSavePrintingWidth, _ := pdfGen.GetPdf().GetPageSize()
-	maxSavePrintingWidth = maxSavePrintingWidth - pdfGen.GetMarginLeft() - pdfGen.GetMarginRight()
+// footerColumnGap is the space between two of the three footer columns, in mm.
+const footerColumnGap = 5
 
-	return (percent * maxSavePrintingWidth) / 100.0
+// footerColumnWidth returns the width of each footer column. The three columns are aligned left, centered and right
+// in the printable width, so with this width they keep footerColumnGap apart.
+func footerColumnWidth(pdfGen *generator.PDFGenerator) float64 {
+	return (pdfGen.GetPrintableWidth() - 2*footerColumnGap) / 3
 }
 
 // validateAddress returns an error naming the request field when the address has neither a name nor a company,

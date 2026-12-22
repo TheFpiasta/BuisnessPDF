@@ -524,6 +524,28 @@ func TestPDFGenerator_SetFontSize_geometryUsesTheNewSizeAtOnce(t *testing.T) {
 	})
 }
 
+func TestPDFGenerator_GetPrintableWidth(t *testing.T) {
+	tests := []struct {
+		name string
+		data MetaData
+		want float64
+	}{
+		{name: "A4 portrait with 1 mm margins", data: _defaultMetaData, want: 210 - 2},
+		{name: "A4 portrait with the DIN 5008 body margins", data: changed(func(d *MetaData) { d.MarginLeft, d.MarginRight = 25, 20 }), want: 165},
+		{name: "A4 landscape", data: changed(func(d *MetaData) { d.Orientation, d.MarginLeft, d.MarginRight = "L", 10, 15 }), want: 297 - 25},
+		{name: "inches", data: changed(func(d *MetaData) { d.Unit, d.PageSize, d.MarginLeft, d.MarginRight = "in", "Letter", 1, 0.5 }), want: 8.5 - 1.5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			core := generatorFor(t, tt.data)
+
+			if got := core.GetPrintableWidth(); math.Abs(got-tt.want) > 0.01 {
+				t.Errorf("GetPrintableWidth() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // threePageGenerator returns a generator with three pages, standing on the third.
 func threePageGenerator(t *testing.T) *PDFGenerator {
 	t.Helper()

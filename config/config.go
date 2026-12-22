@@ -24,8 +24,9 @@ var Queue = queue{
 }
 
 var Pdf = pdf{
-	FontDirectory:   "fonts",
-	ShowDebugFrames: false,
+	FontDirectory:     "fonts",
+	ShowDebugFrames:   false,
+	RepeatTableHeader: false,
 }
 
 var Logging = logging{

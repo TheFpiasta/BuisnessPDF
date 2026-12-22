@@ -68,8 +68,9 @@ type MetaData struct {
 
 // Generator lists all public methods of PDFGenerator.
 type Generator interface {
-	PrintPdfText(text string, styleStr string, alignStr string)
-	PrintLnPdfText(text string, styleStr string, alignStr string)
+	PrintPdfText(text string, styleStr string, alignStr string, maxWidth ...float64)
+	PrintLnPdfText(text string, styleStr string, alignStr string, maxWidth ...float64)
+	CountTextLines(text string, styleStr string, width float64) int
 	DrawLine(x1 float64, y1 float64, x2 float64, y2 float64)
 	PrintPdfTextFormatted(text string, styleStr string, alignStr string, borderStr string, fill bool, backgroundColor Color, cellHeight float64, cellWidth float64)
 	NewLine(oldX float64)
@@ -81,7 +82,7 @@ type Generator interface {
 	ImageIsRegistered(imageNameStr string) bool
 
 	PrintTableHeader(cells []string, columnWidth []float64, columnAlignStrings []string)
-	PrintTableBody(cells [][]string, columnWidths []float64, columnAlignStrings []string)
+	PrintTableBody(cells [][]string, columnWidths []float64, columnAlignStrings []string, header ...string)
 	PrintTableFooter(cells [][]string, columnWidths []float64, columnAlignStrings []string)
 
 	GetPdf() *fpdf.Fpdf
@@ -94,9 +95,11 @@ type Generator interface {
 	GetMarginTop() float64
 	GetMarginRight() float64
 	GetMarginBottom() float64
+	GetPrintableWidth() float64
 
 	GetFontGapY() float64
 	SetFontGapY(fontGapY float64)
+	GetLineStep() float64
 	GetFontSize() float64
 	SetFontSize(textSize float64)
 	GetCursor() (x float64, y float64)

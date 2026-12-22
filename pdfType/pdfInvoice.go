@@ -237,10 +237,9 @@ func (i *Invoice) printInvoiceTable() {
 
 	var headerCells = []string{"Pos", "Anzahl", "Preis", "Beschreibung", "USt", "Netto"}
 	var columnPercent = []float64{6, 10, 10, 54, 8, 12}
-	var columnWidth = getColumnWithFromPercentage(i.pdfGen, columnPercent)
+	var columnWidth = columnWidthsFromPercentages(i.pdfGen, columnPercent)
 
-	var headerCellAlign = []string{"LM", "LM", "LM", "LM", "RM", "RM"}
-	var bodyCellAlign = []string{"LM", "LM", "LM", "LM", "RM", "RM"}
+	var cellAlign = []string{"LM", "LM", "LM", "LM", "RM", "RM"}
 	var summaryCells = [][]string{
 		{"", "Zwischensumme", germanNumber(netSum) + "€"},
 	}
@@ -261,7 +260,7 @@ func (i *Invoice) printInvoiceTable() {
 	summaryCells = append(summaryCells, []string{"", "Gesamtbetrag", germanNumber(totalTax+netSum) + "€"})
 
 	var summaryColumnPercent = []float64{60, 25, 15}
-	var summaryColumnWidths = getColumnWithFromPercentage(i.pdfGen, summaryColumnPercent)
+	var summaryColumnWidths = columnWidthsFromPercentages(i.pdfGen, summaryColumnPercent)
 	var summaryCellAlign = []string{"LM", "LM", "RM"}
 
 	i.pdfGen.NewLine(din5008a.BodyStartX)
@@ -269,8 +268,8 @@ func (i *Invoice) printInvoiceTable() {
 	i.pdfGen.PrintLnPdfText(i.data.InvoiceBody.ServiceTimeText, "i", "L")
 	i.pdfGen.SetFontSize(i.meta.Font.SizeDefault)
 
-	i.pdfGen.PrintTableHeader(headerCells, columnWidth, headerCellAlign)
-	i.pdfGen.PrintTableBody(invoicedItems, columnWidth, bodyCellAlign)
+	i.pdfGen.PrintTableHeader(headerCells, columnWidth, cellAlign)
+	i.pdfGen.PrintTableBody(invoicedItems, columnWidth, cellAlign, headerCells...)
 	i.pdfGen.PrintTableFooter(summaryCells, summaryColumnWidths, summaryCellAlign)
 }
 
@@ -298,35 +297,46 @@ func (i *Invoice) printFooter() {
 }
 
 func (i *Invoice) printFooterContent(maxFooterHeight float64) (footerStartY float64) {
-	// calculate height
-	var currentStartX float64
-	var currentY float64
+	columns := []struct {
+		x      float64
+		align  string
+		values []string
+	}{
+		{x: din5008a.BodyStartX, align: "L", values: []string{i.data.SenderInfo.Web, i.data.SenderInfo.Phone, i.data.SenderInfo.Email}},
+		{x: ((din5008a.BodyStopX - din5008a.BodyStartX) / 2) + din5008a.BodyStartX, align: "C", values: []string{
+			i.data.SenderAddress.CompanyName,
+			fmt.Sprintf("%s %s", i.data.SenderAddress.Address.Road, i.data.SenderAddress.Address.HouseNumber),
+			i.data.SenderAddress.Address.ZipCode + " " + i.data.SenderAddress.Address.CityName,
+			i.data.SenderInfo.TaxNumber,
+		}},
+		{x: din5008a.BodyStopX, align: "R", values: []string{i.data.SenderInfo.BankName, i.data.SenderInfo.Iban, i.data.SenderInfo.Bic}},
+	}
+
+	// a value wraps into its column; the footer has 4 lines and starts higher for a column that needs more,
+	// so no line reaches below its bottom line
+	textWidth := footerColumnWidth(i.pdfGen)
+	const footerLines = 4
+	lineCount := footerLines
+	for _, column := range columns {
+		columnLines := 0
+		for _, value := range column.values {
+			columnLines += i.pdfGen.CountTextLines(value, "", textWidth)
+		}
+		lineCount = max(lineCount, columnLines)
+	}
+
 	i.pdfGen.SetUnsafeCursor(din5008a.BodyStartX, maxFooterHeight)
-	i.pdfGen.PreviousLine(0)
-	i.pdfGen.PreviousLine(0)
-	i.pdfGen.PreviousLine(0)
-	i.pdfGen.PreviousLine(0)
-	_, currentY = i.pdfGen.GetCursor()
-	footerStartY = currentY
+	for range lineCount {
+		i.pdfGen.PreviousLine(0)
+	}
+	_, footerStartY = i.pdfGen.GetCursor()
 
-	currentStartX = din5008a.BodyStartX
-	i.pdfGen.SetCursor(currentStartX, footerStartY)
-	i.pdfGen.PrintLnPdfText(i.data.SenderInfo.Web, "", "L")
-	i.pdfGen.PrintLnPdfText(i.data.SenderInfo.Phone, "", "L")
-	i.pdfGen.PrintLnPdfText(i.data.SenderInfo.Email, "", "L")
-
-	currentStartX = ((din5008a.BodyStopX - din5008a.BodyStartX) / 2) + din5008a.BodyStartX
-	i.pdfGen.SetCursor(currentStartX, footerStartY)
-	i.pdfGen.PrintLnPdfText(i.data.SenderAddress.CompanyName, "", "C")
-	i.pdfGen.PrintLnPdfText(fmt.Sprintf("%s %s", i.data.SenderAddress.Address.Road, i.data.SenderAddress.Address.HouseNumber), "", "C")
-	i.pdfGen.PrintLnPdfText(i.data.SenderAddress.Address.ZipCode+" "+i.data.SenderAddress.Address.CityName, "", "C")
-	i.pdfGen.PrintLnPdfText(i.data.SenderInfo.TaxNumber, "", "C")
-
-	currentStartX = din5008a.BodyStopX
-	i.pdfGen.SetCursor(currentStartX, footerStartY)
-	i.pdfGen.PrintLnPdfText(i.data.SenderInfo.BankName, "", "R")
-	i.pdfGen.PrintLnPdfText(i.data.SenderInfo.Iban, "", "R")
-	i.pdfGen.PrintLnPdfText(i.data.SenderInfo.Bic, "", "R")
+	for _, column := range columns {
+		i.pdfGen.SetCursor(column.x, footerStartY)
+		for _, value := range column.values {
+			i.pdfGen.PrintLnPdfText(value, "", column.align, textWidth)
+		}
+	}
 
 	return footerStartY
 }

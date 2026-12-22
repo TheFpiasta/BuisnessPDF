@@ -183,15 +183,14 @@ func (d *DeliveryNode) printDeliveryTable() {
 
 	var headerCells = []string{"Pos", "Anzahl", "Beschreibung", "Notiz"}
 	var columnPercent = []float64{7, 18, 40, 35}
-	var columnWidth = getColumnWithFromPercentage(d.pdfGen, columnPercent)
-	var headerCellAlign = []string{"LM", "LM", "LM", "LM"}
-	var bodyCellAlign = []string{"LM", "LM", "LM", "LM"}
+	var columnWidth = columnWidthsFromPercentages(d.pdfGen, columnPercent)
+	var cellAlign = []string{"LM", "LM", "LM", "LM"}
 
 	d.pdfGen.NewLine(din5008a.BodyStartX)
 	d.pdfGen.SetFontSize(din5008a.FontSize10)
 	d.pdfGen.SetFontGapY(din5008a.FontGab10)
-	d.pdfGen.PrintTableHeader(headerCells, columnWidth, headerCellAlign)
-	d.pdfGen.PrintTableBody(items, columnWidth, bodyCellAlign)
+	d.pdfGen.PrintTableHeader(headerCells, columnWidth, cellAlign)
+	d.pdfGen.PrintTableBody(items, columnWidth, cellAlign, headerCells...)
 
 }
 
@@ -242,8 +241,15 @@ func (d *DeliveryNode) printSignaturePart(headText string, startX float64, start
 	_, cY = d.pdfGen.GetCursor()
 	d.pdfGen.SetCursor(startX, cY+1)
 	d.pdfGen.SetFontSize(d.meta.Font.SizeSmall)
-	d.pdfGen.PrintPdfText(headText, "b", "L")
-	d.pdfGen.PrintLnPdfText("(Name)", "", "L")
+	// the name and its label stay in the column, gabLength away from the next one: the name wraps into the column,
+	// and the label moves below the name when it does not fit behind it (measured in the name's bold style, a little wider)
+	const textWidth = contentWidth - gabLength
+	const nameLabel = "(Name)"
+	d.pdfGen.PrintPdfText(headText, "b", "L", textWidth)
+	if x, _ := d.pdfGen.GetCursor(); x+d.pdfGen.ComputeStringLength(nameLabel) > startX+textWidth {
+		d.pdfGen.NewLine(startX)
+	}
+	d.pdfGen.PrintLnPdfText(nameLabel, "", "L")
 
 	d.pdfGen.SetFontSize(d.meta.Font.SizeDefault)
 	d.pdfGen.NewLine(startX)
@@ -280,30 +286,36 @@ func (d *DeliveryNode) printFooter() {
 }
 
 func (d *DeliveryNode) printFooterContent(maxFooterHeight float64) (footerStartY float64) {
-	// calculate height
-	var currentStartX float64
-	var currentY float64
+	columns := []struct {
+		x     float64
+		align string
+		value string
+	}{
+		{x: din5008a.BodyStartX, align: "L", value: d.data.SenderInfo.Web},
+		{x: ((din5008a.BodyStopX - din5008a.BodyStartX) / 2) + din5008a.BodyStartX, align: "C", value: d.data.SenderInfo.Phone},
+		{x: din5008a.BodyStopX, align: "R", value: d.data.SenderInfo.Email},
+	}
+
+	// a value wraps into its column and starts on the footer's second line; the footer has 3 lines
+	// and starts higher for a value that needs more, so no line reaches below its bottom line
+	textWidth := footerColumnWidth(d.pdfGen)
+	const footerLines = 3
+	lineCount := footerLines
+	for _, column := range columns {
+		lineCount = max(lineCount, 1+d.pdfGen.CountTextLines(column.value, "", textWidth))
+	}
+
 	d.pdfGen.SetUnsafeCursor(din5008a.BodyStartX, maxFooterHeight)
-	d.pdfGen.PreviousLine(din5008a.BodyStartX)
-	d.pdfGen.PreviousLine(din5008a.BodyStartX)
-	d.pdfGen.PreviousLine(din5008a.BodyStartX)
-	_, currentY = d.pdfGen.GetCursor()
-	footerStartY = currentY
+	for range lineCount {
+		d.pdfGen.PreviousLine(din5008a.BodyStartX)
+	}
+	_, footerStartY = d.pdfGen.GetCursor()
 
-	currentStartX = din5008a.BodyStartX
-	d.pdfGen.SetCursor(currentStartX, footerStartY)
-	d.pdfGen.NewLine(currentStartX)
-	d.pdfGen.PrintPdfText(d.data.SenderInfo.Web, "", "L")
-
-	currentStartX = ((din5008a.BodyStopX - din5008a.BodyStartX) / 2) + din5008a.BodyStartX
-	d.pdfGen.SetCursor(currentStartX, footerStartY)
-	d.pdfGen.NewLine(currentStartX)
-	d.pdfGen.PrintPdfText(d.data.SenderInfo.Phone, "", "C")
-
-	currentStartX = din5008a.BodyStopX
-	d.pdfGen.SetCursor(currentStartX, footerStartY)
-	d.pdfGen.NewLine(currentStartX)
-	d.pdfGen.PrintPdfText(d.data.SenderInfo.Email, "", "R")
+	for _, column := range columns {
+		d.pdfGen.SetCursor(column.x, footerStartY)
+		d.pdfGen.NewLine(column.x)
+		d.pdfGen.PrintPdfText(column.value, "", column.align, textWidth)
+	}
 
 	return footerStartY
 }

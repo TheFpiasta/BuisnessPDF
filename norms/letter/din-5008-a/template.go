@@ -52,26 +52,22 @@ func MetaInfo(pdfGen *generator.PDFGenerator, data []InfoData) {
 	pdfGen.SetFontGapY(FontGab10)
 
 	for _, datum := range data {
-		nameLength := pdfGen.ComputeStringLength(datum.Name)
-		if nameLength > maxNameLength {
-			maxNameLength = nameLength
-		}
-
-		valueLength := pdfGen.ComputeStringLength(datum.Value)
-		if valueLength > maxValueLength {
-			maxValueLength = valueLength
-		}
+		maxNameLength = max(maxNameLength, pdfGen.ComputeStringLength(datum.Name))
+		maxValueLength = max(maxValueLength, pdfGen.ComputeStringLength(datum.Value))
 	}
 
 	const gapNameValue = 2
-	if width := maxNameLength + gapNameValue + maxValueLength; width > MetaInfoStopX-MetaInfoStartX {
-		pdfGen.SetError(fmt.Errorf("MetaInfo: info block is %.2f mm wide (longest name %.2f mm, longest value %.2f mm), DIN 5008 allows %.2f mm", width, maxNameLength, maxValueLength, MetaInfoStopX-MetaInfoStartX))
+	const blockWidth = MetaInfoStopX - MetaInfoStartX
+	if width := maxNameLength + gapNameValue + maxValueLength; width > blockWidth {
+		pdfGen.SetError(fmt.Errorf("MetaInfo: info block is %.2f mm wide (longest name %.2f mm, longest value %.2f mm), DIN 5008 allows %.2f mm", width, maxNameLength, maxValueLength, blockWidth))
 		return
 	}
 
+	// names and values wrap into the width the check above grants them, which may reach past the body margin to the block's
+	// right edge, so every entry stays one line and each value stays next to its name
 	pdfGen.SetCursor(MetaInfoStartX, MetaInfoStartY)
 	for _, datum := range data {
-		pdfGen.PrintLnPdfText(datum.Name, "", "L")
+		pdfGen.PrintLnPdfText(datum.Name, "", "L", blockWidth-gapNameValue-maxValueLength)
 	}
 
 	if _, y := pdfGen.GetCursor(); y-FontGab10 > MetaInfoStopY {
@@ -82,12 +78,14 @@ func MetaInfo(pdfGen *generator.PDFGenerator, data []InfoData) {
 	pdfGen.SetCursor(MetaInfoStartX+maxNameLength+gapNameValue, MetaInfoStartY)
 
 	for _, datum := range data {
-		pdfGen.PrintLnPdfText(datum.Value, "", "L")
+		pdfGen.PrintLnPdfText(datum.Value, "", "L", blockWidth-gapNameValue-maxNameLength)
 	}
 
 	_, y := pdfGen.GetCursor()
 
-	pdfGen.DrawLine(MetaInfoStartX, MetaInfoStartY, MetaInfoStartX, y-FontGab10)
+	// the text starts on the block's left edge, the line keeps this gap to it
+	const lineGap = 1
+	pdfGen.DrawLine(MetaInfoStartX-lineGap, MetaInfoStartY, MetaInfoStartX-lineGap, y-FontGab10)
 }
 
 func ReceiverAdresse(pdfGen *generator.PDFGenerator, receiverAddress FullAdresse) {
@@ -96,24 +94,42 @@ func ReceiverAdresse(pdfGen *generator.PDFGenerator, receiverAddress FullAdresse
 	pdfGen.SetFontSize(FontSize10)
 	pdfGen.SetFontGapY(FontGabSender8)
 
+	var lines []string
+
 	if receiverAddress.CompanyName != "" {
-		pdfGen.PrintLnPdfText(receiverAddress.CompanyName, "", "L")
+		lines = append(lines, receiverAddress.CompanyName)
 	}
 
 	if receiverAddress.FullForename != "" || receiverAddress.FullSurname != "" {
-		pdfGen.PrintLnPdfText(fmt.Sprintf("%s %s %s", receiverAddress.NameTitle, receiverAddress.FullForename, receiverAddress.FullSurname), "", "L")
+		lines = append(lines, fmt.Sprintf("%s %s %s", receiverAddress.NameTitle, receiverAddress.FullForename, receiverAddress.FullSurname))
 	}
 
-	pdfGen.PrintLnPdfText(fmt.Sprintf("%s %s", receiverAddress.Address.Road, receiverAddress.Address.HouseNumber), "", "L")
+	lines = append(lines, fmt.Sprintf("%s %s", receiverAddress.Address.Road, receiverAddress.Address.HouseNumber))
 
 	if receiverAddress.Address.StreetSupplement != "" {
-		pdfGen.PrintLnPdfText(receiverAddress.Address.StreetSupplement, "", "L")
+		lines = append(lines, receiverAddress.Address.StreetSupplement)
 	}
 
-	pdfGen.PrintLnPdfText(fmt.Sprintf("%s %s", receiverAddress.Address.ZipCode, receiverAddress.Address.CityName), "", "L")
+	lines = append(lines, fmt.Sprintf("%s %s", receiverAddress.Address.ZipCode, receiverAddress.Address.CityName))
 
 	if receiverAddress.Address.Country != "" {
-		pdfGen.PrintLnPdfText(fmt.Sprintf("%s", receiverAddress.Address.Country), "", "L")
+		lines = append(lines, fmt.Sprintf("%s", receiverAddress.Address.Country))
+	}
+
+	// every line wraps inside the receiver field, and all of them have to fit its height
+	const fieldWidth = AddressReceiverTextStopX - AddressReceiverTextStartX
+	lineCount := 0
+	for _, line := range lines {
+		lineCount += pdfGen.CountTextLines(line, "", fieldWidth)
+	}
+
+	if height := float64(lineCount)*pdfGen.GetLineStep() - pdfGen.GetFontGapY(); height > AddressReceiverTextStopY-AddressReceiverTextStartY {
+		pdfGen.SetError(fmt.Errorf("ReceiverAdresse: the address needs %d lines, %.2f mm, the DIN 5008 receiver field is %.2f mm high", lineCount, height, AddressReceiverTextStopY-AddressReceiverTextStartY))
+		return
+	}
+
+	for _, line := range lines {
+		pdfGen.PrintLnPdfText(line, "", "L", fieldWidth)
 	}
 }
 
@@ -162,12 +178,23 @@ func SenderAdresse(pdfGen *generator.PDFGenerator, senderInfo FullAdresse) {
 
 	pdfGen.SetCursor(AddressSenderTextStartX, AddressSenderTextStopY)
 	pdfGen.PreviousLine(AddressSenderTextStartX)
+	_, lastLineY := pdfGen.GetCursor()
 
 	pdfGen.SetFontSize(FontSizeSender8)
 	pdfGen.SetFontGapY(FontGabSender8)
-	pdfGen.PrintPdfText(addressSenderCompanySmall, "", "L")
-	pdfGen.PreviousLine(AddressSenderTextStartX)
-	pdfGen.PrintPdfText(addressSenderRoadSmall, "", "L")
+
+	// both texts wrap inside the sender field; together they end on the last line, and they have to fit the field's height
+	const fieldWidth = AddressSenderTextStopX - AddressSenderTextStartX
+	lineCount := pdfGen.CountTextLines(addressSenderRoadSmall, "", fieldWidth) + pdfGen.CountTextLines(addressSenderCompanySmall, "", fieldWidth)
+	firstLineY := lastLineY - float64(lineCount-1)*pdfGen.GetLineStep()
+
+	if firstLineY < AddressSenderTextStartY {
+		pdfGen.SetError(fmt.Errorf("SenderAdresse: the return address needs %d lines, they would start at y %.2f, above the DIN 5008 sender field starting at y %.2f", lineCount, firstLineY, float64(AddressSenderTextStartY)))
+	} else {
+		pdfGen.SetCursor(AddressSenderTextStartX, firstLineY)
+		pdfGen.PrintLnPdfText(addressSenderRoadSmall, "", "L", fieldWidth)
+		pdfGen.PrintPdfText(addressSenderCompanySmall, "", "L", fieldWidth)
+	}
 
 	pdfGen.SetFontSize(FontSize10)
 	pdfGen.SetFontGapY(FontGab10)

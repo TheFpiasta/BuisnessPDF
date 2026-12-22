@@ -104,6 +104,9 @@ func TestGeneratorMethods_errorNamesFunctionAndValue(t *testing.T) {
 		{name: "PrintTableBody row with fewer cells than columns", call: func(c *PDFGenerator) {
 			c.PrintTableBody([][]string{{"a"}}, []float64{1, 2}, []string{"LM", "LM"})
 		}, wantParts: []string{"PrintTableBody", "row 0 has 1 cells", "2 columns"}},
+		{name: "PrintTableBody repeated header with fewer cells than columns", call: func(c *PDFGenerator) {
+			c.PrintTableBody([][]string{{"a", "b"}}, []float64{1, 2}, []string{"LM", "LM"}, "Pos")
+		}, wantParts: []string{"PrintTableBody", "header has 1 cells", "2 columns"}},
 		{name: "PrintTableFooter row with more cells than columns", call: func(c *PDFGenerator) {
 			c.PrintTableFooter([][]string{{"a", "b", "c"}}, []float64{1, 2}, []string{"LM", "LM"})
 		}, wantParts: []string{"PrintTableFooter", "row 0 has 3 cells", "2 columns"}},
@@ -269,7 +272,10 @@ func TestRegisterMimeImageToPdf_errors(t *testing.T) {
 	})
 }
 
-func TestPlaceRegisteredImageOnPage_invalidAlignNamesAlign(t *testing.T) {
+// registeredTestImage registers a 2 x 2 pixel PNG, served for the duration of the test, in core and returns its name.
+func registeredTestImage(t *testing.T, core *PDFGenerator) string {
+	t.Helper()
+
 	var pngBytes bytes.Buffer
 	if err := png.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatalf("encode test PNG: %v", err)
@@ -278,13 +284,20 @@ func TestPlaceRegisteredImageOnPage_invalidAlignNamesAlign(t *testing.T) {
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(pngBytes.Bytes())
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	imageURL, _ := url.Parse(server.URL + "/logo.png")
-	core := testGenerator(t)
+
 	name := core.RegisterMimeImageToPdf(imageURL)
 	if err := core.GetError(); err != nil {
 		t.Fatalf("register test image: %v", err)
 	}
+
+	return name
+}
+
+func TestPlaceRegisteredImageOnPage_invalidAlignNamesAlign(t *testing.T) {
+	core := testGenerator(t)
+	name := registeredTestImage(t, core)
 
 	core.PlaceRegisteredImageOnPage(name, "X", 1)
 

@@ -41,6 +41,9 @@ type pdf struct {
 	FontDirectory string
 	// ShowDebugFrames draws the DIN 5008 field frames on every page, to check the layout.
 	ShowDebugFrames bool
+	// RepeatTableHeader prints a table's header again at the top of every page its rows continue on;
+	// a row that does not fit the rest of a page then moves whole to the next page. Off prints the header once.
+	RepeatTableHeader bool
 }
 
 // logging holds the settings of the log.

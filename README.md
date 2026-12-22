@@ -12,7 +12,7 @@ To run the Invoice PDF Creator API, follow these steps:
 
 ## Configuration
 
-All settings (listen address, server timeouts, generation workers and queue size, request body limit, font directory, DIN 5008 debug frames, log level and directory, browser start) are in [config/config.go](config/config.go); [config/types.go](config/types.go) says what each one means.
+All settings (listen address, server timeouts, generation workers and queue size, request body limit, font directory, DIN 5008 debug frames, table header repeated on every page, log level and directory, browser start) are in [config/config.go](config/config.go); [config/types.go](config/types.go) says what each one means.
 
 ## Endpoints
 
