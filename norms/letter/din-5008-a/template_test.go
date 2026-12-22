@@ -744,11 +744,21 @@ func TestRegisterLogo_invalidURLNamesStepAndWrapsParseError(t *testing.T) {
 	}
 }
 
+// allowEveryLogoURL allows every logo URL for the duration of the test.
+func allowEveryLogoURL(t *testing.T) {
+	t.Helper()
+
+	previous := config.Logo.AllowedURLPatterns
+	config.Logo.AllowedURLPatterns = []string{".*"}
+	t.Cleanup(func() { config.Logo.AllowedURLPatterns = previous })
+}
+
 // logoServer serves a PNG of width x height pixels with status and Content-Type contentType for the duration of the test,
-// or body in place of the PNG when it is not nil, and returns its URL.
+// or body in place of the PNG when it is not nil, allows every logo URL and returns its URL.
 func logoServer(t *testing.T, status int, contentType string, width int, height int, body []byte) string {
 	t.Helper()
 
+	allowEveryLogoURL(t)
 	if body == nil {
 		var encoded bytes.Buffer
 		if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
@@ -807,8 +817,14 @@ func TestRegisterLogo_logoThatCannotBeLoadedOrReadIsAnImageErrorAndTheHeaderPlac
 		{name: "unreachable host", logoURL: func(t *testing.T) string {
 			server := httptest.NewServer(http.NotFoundHandler())
 			server.Close()
+			allowEveryLogoURL(t)
 			return server.URL + "/logo.png"
 		}, wantReason: generator.ImageNotLoaded},
+		{name: "URL matching no allowed pattern", logoURL: func(t *testing.T) string {
+			logoURL := logoServer(t, http.StatusOK, "image/png", 40, 20, nil)
+			config.Logo.AllowedURLPatterns = nil // logoServer restores the patterns after the test
+			return logoURL
+		}, wantReason: generator.ImageNotAllowed},
 		{name: "404", logoURL: func(t *testing.T) string { return logoServer(t, http.StatusNotFound, "image/png", 40, 20, nil) }, wantReason: generator.ImageNotLoaded},
 		{name: "wrong Content-Type", logoURL: func(t *testing.T) string {
 			return logoServer(t, http.StatusOK, "text/html", 0, 0, []byte("<html></html>"))

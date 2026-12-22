@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -260,13 +261,23 @@ func pngImage(t *testing.T, width int, height int) []byte {
 	return encoded.Bytes()
 }
 
-// imageServer serves handler for the duration of the test and returns the URL of its image.
+// allowImageURLs sets the allowed image URL patterns for the duration of the test.
+func allowImageURLs(t *testing.T, patterns ...string) {
+	t.Helper()
+
+	previous := config.Logo.AllowedURLPatterns
+	config.Logo.AllowedURLPatterns = patterns
+	t.Cleanup(func() { config.Logo.AllowedURLPatterns = previous })
+}
+
+// imageServer serves handler for the duration of the test, allows every image URL and returns the URL of its image.
 func imageServer(t *testing.T, handler http.HandlerFunc) *url.URL {
 	t.Helper()
 
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	imageURL, _ := url.Parse(server.URL + "/logo.png")
+	allowImageURLs(t, ".*")
 
 	return imageURL
 }
@@ -317,6 +328,11 @@ func assertImageNotRegistered(t *testing.T, core *PDFGenerator, name string, ima
 
 func TestRegisterMimeImageToPdf_failedDownloadIsAnImageErrorAndRegistersNothing(t *testing.T) {
 	validPNG := pngImage(t, 2, 2)
+	var gifData bytes.Buffer
+	if err := gif.Encode(&gifData, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
+		t.Fatalf("encode GIF: %v", err)
+	}
+	validGIF := gifData.Bytes()
 
 	tests := []struct {
 		name       string
@@ -333,7 +349,7 @@ func TestRegisterMimeImageToPdf_failedDownloadIsAnImageErrorAndRegistersNothing(
 		{name: "SVG is not supported", handler: serving(http.StatusOK, "image/svg+xml", []byte("<svg/>")), wantReason: ImageNotSupported, causePart: `"image/svg+xml"`},
 		{name: "image/png that is no PNG is not supported", handler: serving(http.StatusOK, "image/png", []byte("<html></html>")), wantReason: ImageNotSupported, causePart: "PNG"},
 		{name: "image/jpeg holding a PNG is not supported", handler: serving(http.StatusOK, "image/jpeg", validPNG), wantReason: ImageNotSupported, causePart: "JPEG"},
-		{name: "empty image/gif is not supported", handler: serving(http.StatusOK, "image/gif", nil), wantReason: ImageNotSupported, causePart: "EOF"},
+		{name: "GIF is not supported", handler: serving(http.StatusOK, "image/gif", validGIF), wantReason: ImageNotSupported, causePart: `"image/gif"`},
 	}
 
 	for _, tt := range tests {
@@ -351,6 +367,7 @@ func TestRegisterMimeImageToPdf_failedDownloadIsAnImageErrorAndRegistersNothing(
 		server := httptest.NewServer(http.NotFoundHandler())
 		imageURL, _ := url.Parse(server.URL + "/logo.png")
 		server.Close()
+		allowImageURLs(t, ".*")
 		core := testGenerator(t)
 
 		name := core.RegisterMimeImageToPdf(imageURL)
@@ -433,15 +450,12 @@ func TestRegisterMimeImageToPdf_imageOverTheSizeLimitIsNotSupported(t *testing.T
 func TestRegisterMimeImageToPdf_supportedContentTypesRegisterTheImage(t *testing.T) {
 	const width, height = 4, 3
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	var pngData, jpegData, gifData bytes.Buffer
+	var pngData, jpegData bytes.Buffer
 	if err := png.Encode(&pngData, img); err != nil {
 		t.Fatalf("encode PNG: %v", err)
 	}
 	if err := jpeg.Encode(&jpegData, img, nil); err != nil {
 		t.Fatalf("encode JPEG: %v", err)
-	}
-	if err := gif.Encode(&gifData, img, nil); err != nil {
-		t.Fatalf("encode GIF: %v", err)
 	}
 
 	tests := []struct {
@@ -454,7 +468,6 @@ func TestRegisterMimeImageToPdf_supportedContentTypesRegisterTheImage(t *testing
 		{contentType: "image/jpeg", body: jpegData.Bytes()},
 		{contentType: "image/jpg", body: jpegData.Bytes()},
 		{contentType: "Image/JPEG; quality=high", body: jpegData.Bytes()},
-		{contentType: "image/gif", body: gifData.Bytes()},
 	}
 
 	for _, tt := range tests {
@@ -526,6 +539,7 @@ func TestRegisterMimeImageToPdf_closesTheResponseBodyOnEveryPath(t *testing.T) {
 			})
 			t.Cleanup(func() { http.DefaultTransport = previous })
 			imageURL, _ := url.Parse("https://cdn.example.com/logo.png")
+			allowImageURLs(t, ".*")
 			core := testGenerator(t)
 
 			core.RegisterMimeImageToPdf(imageURL)
@@ -557,6 +571,168 @@ func TestRegisterMimeImageToPdf_withoutStrictErrorHandlingDownloadsNothingOnceAn
 	}
 	if err := core.GetError(); err != earlier {
 		t.Errorf("error = %v, want the earlier error", err)
+	}
+}
+
+// countingImageServer serves validPNG for the duration of the test, counts its requests and returns the URL of its image.
+func countingImageServer(t *testing.T, validPNG []byte, requests *atomic.Int32) *url.URL {
+	t.Helper()
+
+	return imageServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		serving(http.StatusOK, "image/png", validPNG)(w, r)
+	})
+}
+
+func TestRegisterMimeImageToPdf_urlMatchingNoAllowedPatternIsNotAllowedAndNotRequested(t *testing.T) {
+	validPNG := pngImage(t, 2, 2)
+	tests := []struct {
+		name     string
+		patterns func(imageURL *url.URL) []string
+	}{
+		{name: "empty list allows no URL", patterns: func(*url.URL) []string { return nil }},
+		{name: "pattern of another host", patterns: func(*url.URL) []string { return []string{`https://cdn\.example\.com/.*`} }},
+		{name: "pattern matching only the start of the URL", patterns: func(u *url.URL) []string { return []string{regexp.QuoteMeta(u.Scheme + "://" + u.Host)} }},
+		{name: "pattern matching only the host inside the URL", patterns: func(u *url.URL) []string { return []string{regexp.QuoteMeta(u.Hostname())} }},
+		{name: "pattern of the URL with another path", patterns: func(u *url.URL) []string {
+			return []string{regexp.QuoteMeta(u.Scheme+"://"+u.Host) + "/other/.*"}
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			imageURL := countingImageServer(t, validPNG, &requests)
+			allowImageURLs(t, tt.patterns(imageURL)...)
+			core := testGenerator(t)
+
+			name := core.RegisterMimeImageToPdf(imageURL)
+
+			assertImageNotRegistered(t, core, name, imageURL, ImageNotAllowed, "config.Logo.AllowedURLPatterns")
+			if got := requests.Load(); got != 0 {
+				t.Errorf("the image host got %d requests, want none", got)
+			}
+		})
+	}
+}
+
+func TestRegisterMimeImageToPdf_urlMatchingAnAllowedPatternIsRegistered(t *testing.T) {
+	validPNG := pngImage(t, 2, 2)
+	tests := []struct {
+		name     string
+		patterns func(imageURL *url.URL) []string
+	}{
+		{name: "every URL", patterns: func(*url.URL) []string { return []string{".*"} }},
+		{name: "exactly the URL", patterns: func(u *url.URL) []string { return []string{regexp.QuoteMeta(u.String())} }},
+		{name: "every path of the host", patterns: func(u *url.URL) []string { return []string{regexp.QuoteMeta(u.Scheme+"://"+u.Host) + "/.*"} }},
+		{name: "second pattern of the list", patterns: func(u *url.URL) []string {
+			return []string{`https://cdn\.example\.com/.*`, regexp.QuoteMeta(u.String())}
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			imageURL := countingImageServer(t, validPNG, &requests)
+			allowImageURLs(t, tt.patterns(imageURL)...)
+			core := testGenerator(t)
+
+			name := core.RegisterMimeImageToPdf(imageURL)
+
+			if err := core.GetError(); err != nil || name != imageURL.String() || !core.ImageIsRegistered(name) {
+				t.Errorf("RegisterMimeImageToPdf() = %q with error %v, want %q registered", name, err, imageURL)
+			}
+		})
+	}
+}
+
+func TestRegisterMimeImageToPdf_redirectIsCheckedAgainstTheAllowedPatterns(t *testing.T) {
+	validPNG := pngImage(t, 2, 2)
+	// redirecting serves the image under /logo.png and redirects /start to target
+	redirecting := func(t *testing.T, requests *atomic.Int32) *url.URL {
+		var server *httptest.Server
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if r.URL.Path == "/loop" {
+				http.Redirect(w, r, server.URL+"/loop", http.StatusFound)
+				return
+			}
+			serving(http.StatusOK, "image/png", validPNG)(w, r)
+		}))
+		t.Cleanup(server.Close)
+		serverURL, _ := url.Parse(server.URL)
+		return serverURL
+	}
+
+	t.Run("redirect to a URL matching no pattern is not loaded and not requested", func(t *testing.T) {
+		var targetRequests, startRequests atomic.Int32
+		target := redirecting(t, &targetRequests)
+		start := imageServer(t, func(w http.ResponseWriter, r *http.Request) {
+			startRequests.Add(1)
+			http.Redirect(w, r, target.String()+"/logo.png", http.StatusFound)
+		})
+		allowImageURLs(t, regexp.QuoteMeta(start.String()))
+		core := testGenerator(t)
+
+		name := core.RegisterMimeImageToPdf(start)
+
+		assertImageNotRegistered(t, core, name, start, ImageNotLoaded, "is not allowed")
+		if startRequests.Load() != 1 || targetRequests.Load() != 0 {
+			t.Errorf("start got %d requests and target %d, want 1 and 0", startRequests.Load(), targetRequests.Load())
+		}
+	})
+
+	t.Run("redirect to a URL matching a pattern is registered", func(t *testing.T) {
+		var targetRequests atomic.Int32
+		target := redirecting(t, &targetRequests)
+		start := imageServer(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.String()+"/logo.png", http.StatusFound)
+		})
+		allowImageURLs(t, regexp.QuoteMeta(start.String()), regexp.QuoteMeta(target.String())+"/.*")
+		core := testGenerator(t)
+
+		name := core.RegisterMimeImageToPdf(start)
+
+		if err := core.GetError(); err != nil || !core.ImageIsRegistered(name) {
+			t.Errorf("RegisterMimeImageToPdf() = %q with error %v, want it registered", name, err)
+		}
+	})
+
+	t.Run("redirect loop stops after 10 redirects", func(t *testing.T) {
+		var requests atomic.Int32
+		target := redirecting(t, &requests)
+		loop, _ := url.Parse(target.String() + "/loop")
+		allowImageURLs(t, ".*")
+		core := testGenerator(t)
+
+		name := core.RegisterMimeImageToPdf(loop)
+
+		assertImageNotRegistered(t, core, name, loop, ImageNotLoaded, "stopped after 10 redirects")
+		if got := requests.Load(); got != 10 {
+			t.Errorf("the host got %d requests, want 10", got)
+		}
+	})
+}
+
+func TestRegisterMimeImageToPdf_invalidAllowedPatternIsAServerFaultNamingIt(t *testing.T) {
+	var requests atomic.Int32
+	imageURL := countingImageServer(t, pngImage(t, 2, 2), &requests)
+	allowImageURLs(t, ".*", "logo(")
+	core := testGenerator(t)
+
+	name := core.RegisterMimeImageToPdf(imageURL)
+
+	if name != "" || core.ImageIsRegistered(imageURL.String()) {
+		t.Errorf("RegisterMimeImageToPdf() = %q, want nothing registered", name)
+	}
+	err := core.GetError()
+	assertMessage(t, err, "RegisterMimeImageToPdf", `config.Logo.AllowedURLPatterns[1] "logo("`, "missing closing )")
+	var imageError *ImageError
+	if errors.As(err, &imageError) {
+		t.Errorf("error %v is an *ImageError, want a fault of the configuration", err)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Errorf("the image host got %d requests, want none", got)
 	}
 }
 
@@ -598,6 +774,7 @@ func registeredTestImage(t *testing.T, core *PDFGenerator) string {
 	}))
 	t.Cleanup(server.Close)
 	imageURL, _ := url.Parse(server.URL + "/logo.png")
+	allowImageURLs(t, ".*")
 
 	name := core.RegisterMimeImageToPdf(imageURL)
 	if err := core.GetError(); err != nil {

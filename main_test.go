@@ -274,12 +274,15 @@ type roundTripFunc func(request *http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// localLogoURL returns the URL of a small PNG logo whose fetch is answered inside the process for the duration of the test,
+// localLogoURL returns the URL of a small PNG logo whose fetch is allowed and answered inside the process for the duration of the test,
 // so no request leaves the app; every other request goes through the transport as before.
 func localLogoURL(t *testing.T) string {
 	t.Helper()
 
 	const logoHost = "logo.test"
+	previousPatterns := config.Logo.AllowedURLPatterns
+	config.Logo.AllowedURLPatterns = []string{`https://logo\.test/.*`}
+	t.Cleanup(func() { config.Logo.AllowedURLPatterns = previousPatterns })
 	var pngBytes bytes.Buffer
 	if err := png.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 40, 20))); err != nil {
 		t.Fatalf("encode test logo: %v", err)

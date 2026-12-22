@@ -49,8 +49,12 @@ type pdf struct {
 	ContentTextSize float64
 }
 
-// logo holds the limits of the logo download of a letter.
+// logo holds the allowed URLs and the limits of the logo download of a letter.
 type logo struct {
+	// AllowedURLPatterns are the regular expressions (Go syntax) of the logo URLs the service downloads. A logo URL, and every
+	// URL a download is redirected to, has to match one of them as a whole, e.g. `https://cdn\.example\.com/logos/.*`.
+	// A logo URL that matches none is answered 400; empty allows no logo, `.*` allows every URL, internal ones included.
+	AllowedURLPatterns []string
 	// DownloadTimeout is the time the logo host has to send the whole logo; a logo that takes longer is answered 504.
 	DownloadTimeout time.Duration
 	// MaxBytes is the largest logo in bytes; a larger logo is answered 422.

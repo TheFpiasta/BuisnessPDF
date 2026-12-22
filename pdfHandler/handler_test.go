@@ -102,6 +102,8 @@ const generationFailed = "the PDF could not be generated\n"
 func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNeeds(t *testing.T) {
 	invoiceWithIPLogo := readExample(t, "pdfType/pdfInvoiceExample.json")
 	invoiceWithIPLogo["senderInfo"].(map[string]any)["mimeLogoUrl"] = "http://169.254.169.254/latest/meta-data"
+	invoiceWithUnparsableLogo := readExample(t, "pdfType/pdfInvoiceExample.json")
+	invoiceWithUnparsableLogo["senderInfo"].(map[string]any)["mimeLogoUrl"] = "http://[::1"
 	tooLongNumber := strings.Repeat("W", 40)
 	invoiceWithTooLongNumber := readExample(t, "pdfType/pdfInvoiceExample.json")
 	invoiceWithTooLongNumber["senderInfo"].(map[string]any)["mimeLogoUrl"] = ""
@@ -164,15 +166,26 @@ func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNe
 			wantLog:    "POST /attachment/table: open /srv/app/state.json: permission denied",
 		},
 		{
-			name: "invoice logo URL with an IP address is answered with the broken rule",
+			name: "invoice logo URL matching no allowed pattern is answered without the patterns",
 			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
 				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewInvoice)
 			},
 			path:       "/invoice",
 			body:       bytes.NewReader(toJSON(t, invoiceWithIPLogo)),
 			wantStatus: http.StatusBadRequest,
-			wantBody:   "senderInfo.mimeLogoUrl must be a public URL with a domain name, like https://example.com/logo.png\n",
-			wantLog:    "POST /invoice: validate invoice request: senderInfo.mimeLogoUrl must be a public URL with a domain name",
+			wantBody:   "senderInfo.mimeLogoUrl is not an allowed logo URL\n",
+			wantLog:    "POST /invoice: generate invoice PDF: senderInfo.mimeLogoUrl is not an allowed logo URL: RegisterMimeImageToPdf: image http://169.254.169.254/latest/meta-data is not allowed: it matches none of config.Logo.AllowedURLPatterns",
+		},
+		{
+			name: "invoice logo URL that cannot be parsed is answered with the broken rule",
+			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
+				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewInvoice)
+			},
+			path:       "/invoice",
+			body:       bytes.NewReader(toJSON(t, invoiceWithUnparsableLogo)),
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "senderInfo.mimeLogoUrl must be a valid URL\n",
+			wantLog:    "POST /invoice: validate invoice request: senderInfo.mimeLogoUrl must be a valid URL",
 		},
 		{
 			name: "invoice text too long for its DIN 5008 field is answered with what is too long",
@@ -213,11 +226,14 @@ func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNe
 // logoHost is the host of the logo URL whose fetch interceptLogo answers inside the process.
 const logoHost = "logo.test"
 
-// interceptLogo answers every request to logoHost inside the process with respond, for the duration of the test,
-// and returns the URL of the logo; every other request goes through the transport as before.
+// interceptLogo answers every request to logoHost inside the process with respond and allows the logo URLs of logoHost,
+// for the duration of the test, and returns the URL of the logo; every other request goes through the transport as before.
 func interceptLogo(t *testing.T, respond func(request *http.Request) (*http.Response, error)) string {
 	t.Helper()
 
+	previousPatterns := config.Logo.AllowedURLPatterns
+	config.Logo.AllowedURLPatterns = []string{`https://logo\.test/.*`}
+	t.Cleanup(func() { config.Logo.AllowedURLPatterns = previousPatterns })
 	previous := http.DefaultTransport
 	http.DefaultTransport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		if request.URL.Hostname() == logoHost {
@@ -289,7 +305,7 @@ func TestExecuteHandler_logoThatCannotBeUsedIsAnsweredInItsGroupWithTheCauseOnly
 			},
 			wantStatus: http.StatusUnprocessableEntity,
 			wantBody:   "senderInfo.mimeLogoUrl: the logo is not a supported image\n",
-			wantLog:    `RegisterMimeImageToPdf: image https://logo.test/logo.png is not a supported image: Content-Type "text/html; charset=utf-8" is none of image/jpeg, image/png and image/gif`,
+			wantLog:    `RegisterMimeImageToPdf: image https://logo.test/logo.png is not a supported image: Content-Type "text/html; charset=utf-8" is neither image/jpeg nor image/png`,
 		},
 		{
 			name: "logo is no readable PNG",

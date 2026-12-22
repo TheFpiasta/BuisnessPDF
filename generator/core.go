@@ -518,9 +518,10 @@ func (core *PDFGenerator) checkInPage(function string, coordinate string, value 
 	return true
 }
 
-// RegisterMimeImageToPdf downloads a JPEG, PNG or GIF image (from mostly a Content Delivery Network (CDN)) URL
+// RegisterMimeImageToPdf downloads a JPEG or PNG image (from mostly a Content Delivery Network (CDN)) URL
 // and registers it in the PDF, but does not place it on a page. Use PlaceRegisteredImageOnPage to place the image on a page.
-// The download takes at most config.Logo.DownloadTimeout and config.Logo.MaxBytes bytes.
+// The URL and every URL the download is redirected to have to match one of config.Logo.AllowedURLPatterns;
+// the download takes at most config.Logo.DownloadTimeout and config.Logo.MaxBytes bytes.
 //
 // cdnUrl specifies a parsed (CDN) URL.
 //

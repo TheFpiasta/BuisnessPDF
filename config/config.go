@@ -31,8 +31,9 @@ var Pdf = pdf{
 }
 
 var Logo = logo{
-	DownloadTimeout: 10 * time.Second,
-	MaxBytes:        5 << 20,
+	AllowedURLPatterns: []string{},
+	DownloadTimeout:    10 * time.Second,
+	MaxBytes:           5 << 20,
 }
 
 var Logging = logging{

@@ -63,14 +63,25 @@ func testLogo(t *testing.T) []byte {
 	return encoded.Bytes()
 }
 
-// logoHost serves handler for the duration of the test and returns the URL of its logo.
+// allowLogoURLs sets the allowed logo URL patterns for the duration of the test.
+func allowLogoURLs(t *testing.T, patterns ...string) {
+	t.Helper()
+
+	previous := config.Logo.AllowedURLPatterns
+	config.Logo.AllowedURLPatterns = patterns
+	t.Cleanup(func() { config.Logo.AllowedURLPatterns = previous })
+}
+
+// logoHost serves handler for the duration of the test, allows exactly its logo URL and returns that URL.
 func logoHost(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
 
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
+	logoURL := server.URL + "/logo.png"
+	allowLogoURLs(t, regexp.QuoteMeta(logoURL))
 
-	return server.URL + "/logo.png"
+	return logoURL
 }
 
 func TestGeneratePDF_logoThatCannotBeUsedIsAnsweredInItsGroupWithTheCauseOnlyInTheLog(t *testing.T) {
@@ -78,15 +89,30 @@ func TestGeneratePDF_logoThatCannotBeUsedIsAnsweredInItsGroupWithTheCauseOnlyInT
 	logo := testLogo(t)
 	const notLoaded = "senderInfo.mimeLogoUrl: the logo could not be loaded"
 	const notSupported = "senderInfo.mimeLogoUrl: the logo is not a supported image"
+	const notAllowed = "senderInfo.mimeLogoUrl is not an allowed logo URL"
+	serveLogo := func(<-chan struct{}) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(logo)
+		}
+	}
 
 	tests := []struct {
-		name        string
-		handler     func(released <-chan struct{}) http.HandlerFunc
-		maxBytes    int64
-		wantStatus  int
-		wantMessage string
-		causePart   string // a part of the cause the log gets
+		name          string
+		handler       func(released <-chan struct{}) http.HandlerFunc
+		maxBytes      int64
+		otherPatterns bool // the allowed URL patterns hold only another host
+		wantStatus    int
+		wantMessage   string
+		causePart     string // a part of the cause the log gets
 	}{
+		{name: "logo URL matches no allowed pattern", handler: serveLogo, otherPatterns: true, wantStatus: http.StatusBadRequest, wantMessage: notAllowed, causePart: "config.Logo.AllowedURLPatterns"},
+		{name: "host serves GIF", handler: func(<-chan struct{}) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "image/gif")
+				_, _ = w.Write([]byte("GIF89a"))
+			}
+		}, wantStatus: http.StatusUnprocessableEntity, wantMessage: notSupported, causePart: `"image/gif"`},
 		{name: "host answers 404", handler: func(<-chan struct{}) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "image/png")
@@ -103,12 +129,7 @@ func TestGeneratePDF_logoThatCannotBeUsedIsAnsweredInItsGroupWithTheCauseOnlyInT
 				_, _ = w.Write([]byte("<html></html>"))
 			}
 		}, wantStatus: http.StatusUnprocessableEntity, wantMessage: notSupported, causePart: `"text/html"`},
-		{name: "logo larger than the limit", handler: func(<-chan struct{}) http.HandlerFunc {
-			return func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "image/png")
-				_, _ = w.Write(logo)
-			}
-		}, maxBytes: 10, wantStatus: http.StatusUnprocessableEntity, wantMessage: notSupported, causePart: "larger than 10 bytes"},
+		{name: "logo larger than the limit", handler: serveLogo, maxBytes: 10, wantStatus: http.StatusUnprocessableEntity, wantMessage: notSupported, causePart: "larger than 10 bytes"},
 	}
 
 	for _, document := range logoDocuments {
@@ -123,6 +144,9 @@ func TestGeneratePDF_logoThatCannotBeUsedIsAnsweredInItsGroupWithTheCauseOnlyInT
 				released := make(chan struct{})
 				logoURL := logoHost(t, tt.handler(released))
 				t.Cleanup(func() { close(released) }) // runs before the server closes, which waits for its handlers
+				if tt.otherPatterns {
+					allowLogoURLs(t, `https://cdn\.example\.com/.*`)
+				}
 
 				pdf, err := document.new(t, logoURL, 0, 0).GeneratePDF()
 

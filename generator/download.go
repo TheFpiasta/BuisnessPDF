@@ -8,18 +8,36 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"regexp"
 )
 
 // imageTypes maps the media types of the images RegisterMimeImageToPdf accepts to the image types of the PDF library.
 // Not the PDF library's ImageTypeFromMime: it sets its own error, which would hide the ImageError naming the image.
-var imageTypes = map[string]string{"image/png": "png", "image/jpg": "jpg", "image/jpeg": "jpg", "image/gif": "gif"}
+var imageTypes = map[string]string{"image/png": "png", "image/jpg": "jpg", "image/jpeg": "jpg"}
+
+// maxRedirects is the number of redirects a download follows, the default of the HTTP client.
+const maxRedirects = 10
 
 // downloadImage downloads the image at imageURL within the configured download timeout and returns its image type and data.
-// Every failure is an *ImageError: an unreachable host, a status other than 2xx or a broken off download is not loaded,
-// a host slower than the timeout timed out, and a Content-Type that is no JPEG, PNG or GIF or an image larger than the
-// configured maximum is not supported.
+// imageURL and every URL the download is redirected to have to match an allowed URL pattern (see checkAllowedURL).
+// Every failure of the image is an *ImageError: a URL that matches no pattern is not allowed and not requested; an unreachable host,
+// a status other than 2xx, a redirect to a URL that matches no pattern or a broken off download is not loaded; a host slower than
+// the timeout timed out; and a Content-Type that is no JPEG or PNG or an image larger than the configured maximum is not supported.
+// An invalid pattern is an error of the configuration, no *ImageError.
 func downloadImage(imageURL string) (imageType string, data []byte, err error) {
-	client := http.Client{Timeout: config.Logo.DownloadTimeout}
+	if err := checkAllowedURL(imageURL); err != nil {
+		return "", nil, err
+	}
+
+	client := http.Client{
+		Timeout: config.Logo.DownloadTimeout,
+		CheckRedirect: func(request *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return fmt.Errorf("stopped after %d redirects", maxRedirects)
+			}
+			return checkAllowedURL(request.URL.String())
+		},
+	}
 	response, err := client.Get(imageURL)
 	if err != nil {
 		return "", nil, loadError(imageURL, err)
@@ -34,7 +52,7 @@ func downloadImage(imageURL string) (imageType string, data []byte, err error) {
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 	imageType = imageTypes[mediaType]
 	if imageType == "" {
-		return "", nil, &ImageError{URL: imageURL, Reason: ImageNotSupported, Err: fmt.Errorf("Content-Type %q is none of image/jpeg, image/png and image/gif", contentType)}
+		return "", nil, &ImageError{URL: imageURL, Reason: ImageNotSupported, Err: fmt.Errorf("Content-Type %q is neither image/jpeg nor image/png", contentType)}
 	}
 
 	maxBytes := config.Logo.MaxBytes
@@ -47,6 +65,29 @@ func downloadImage(imageURL string) (imageType string, data []byte, err error) {
 	}
 
 	return imageType, data, nil
+}
+
+// checkAllowedURL returns nil when imageURL as a whole matches one of the patterns of config.Logo.AllowedURLPatterns,
+// an *ImageError (not allowed) when it matches none, and an error naming the pattern when a pattern is no valid regular expression,
+// whichever pattern matches.
+func checkAllowedURL(imageURL string) error {
+	patterns := make([]*regexp.Regexp, 0, len(config.Logo.AllowedURLPatterns))
+	for i, pattern := range config.Logo.AllowedURLPatterns {
+		// the pattern has to match the whole URL, not a part of it
+		compiled, err := regexp.Compile(`^(?:` + pattern + `)$`)
+		if err != nil {
+			return fmt.Errorf("config.Logo.AllowedURLPatterns[%d] %q: %w", i, pattern, err)
+		}
+		patterns = append(patterns, compiled)
+	}
+
+	for _, pattern := range patterns {
+		if pattern.MatchString(imageURL) {
+			return nil
+		}
+	}
+
+	return &ImageError{URL: imageURL, Reason: ImageNotAllowed, Err: errors.New("it matches none of config.Logo.AllowedURLPatterns")}
 }
 
 // loadError returns the *ImageError for err, an error of downloading the image at imageURL: timed out when the host was slower

@@ -12,7 +12,7 @@ To run the Invoice PDF Creator API, follow these steps:
 
 ## Configuration
 
-All settings (listen address, server timeouts, generation workers and queue size, request body limit, font directory, DIN 5008 debug frames, table header repeated on every page, content text size (10, 11 or 12 pt), logo download timeout and maximum logo size, log level and directory, browser start) are in [config/config.go](config/config.go); [config/types.go](config/types.go) says what each one means.
+All settings (listen address, server timeouts, generation workers and queue size, request body limit, font directory, DIN 5008 debug frames, table header repeated on every page, content text size (10, 11 or 12 pt), allowed logo URLs, logo download timeout and maximum logo size, log level and directory, browser start) are in [config/config.go](config/config.go); [config/types.go](config/types.go) says what each one means.
 
 ## Endpoints
 
@@ -24,9 +24,9 @@ Once the application is running, send a POST request with one JSON object as bod
 | /delivery-node    | to generate a delivery node    | [template](pdfType/pdfDeliveryNoteTemplate.json) <br/> [example](pdfType/pdfDeliveryNoteExample.json)   |
 | /attachment/table | to generate a table attachment | [template](pdfType/tableAttachmentTemplate.json) <br/> [example](pdfType/tableAttachmentExample.json)   |
 
-An invoice or delivery note can show a logo: `senderInfo.mimeLogoUrl` is a public http or https URL with a domain name (for example `https://example.com/logo.png`, no IP address) of a JPEG, PNG or GIF image, which the service downloads (10 s and 5 MB by default); `senderInfo.mimeLogoScale` from 0 to 1 scales it inside the letterhead, 0 or missing being the full size.
+An invoice or delivery note can show a logo: `senderInfo.mimeLogoUrl` is the URL of a JPEG or PNG image, which the service downloads (10 s and 5 MB by default); `senderInfo.mimeLogoScale` from 0 to 1 scales it inside the letterhead, 0 or missing being the full size. The service downloads only URLs that match one of the regular expressions in `Logo.AllowedURLPatterns` of [config/config.go](config/config.go) as a whole, redirects included. The list is empty by default, so no logo is allowed (also not the one of the examples) until a pattern such as `https://cdn\.example\.com/.*` is added; `.*` allows every URL, internal ones included.
 
-The API returns the PDF, or an error message as plain text: 400 for an invalid request (for example an unknown, missing or wrong field, or a logo URL that is no public URL with a domain name), for a text too long for its DIN 5008 field (info block, sender or receiver address) and for a request body that cannot be read, 413 for a body over the limit, 415 for another Content-Type, 422 if the logo is no supported image (no JPEG, PNG or GIF, unreadable or too large), 502 if the logo could not be loaded (504 if its host did not answer in time), 500 with the message "the PDF could not be generated" if generation fails (the cause is only logged) and 503 if the server is busy (every worker busy and the queue full). A request with another method than POST is answered 404.
+The API returns the PDF, or an error message as plain text: 400 for an invalid request (for example an unknown, missing or wrong field, or a logo URL that is not allowed), for a text too long for its DIN 5008 field (info block, sender or receiver address) and for a request body that cannot be read, 413 for a body over the limit, 415 for another Content-Type, 422 if the logo is no supported image (no JPEG or PNG, unreadable or too large), 502 if the logo could not be loaded (504 if its host did not answer in time), 500 with the message "the PDF could not be generated" if generation fails (the cause is only logged) and 503 if the server is busy (every worker busy and the queue full). A request with another method than POST is answered 404.
 
 ## Customization
 
