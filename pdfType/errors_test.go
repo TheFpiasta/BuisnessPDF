@@ -105,6 +105,91 @@ func TestGeneratePDF_generatorSetupErrorNamesDocument(t *testing.T) {
 	}
 }
 
+func TestGeneratePDF_textTooLongForItsDINFieldIsABadRequestSayingWhatIsTooLong(t *testing.T) {
+	t.Chdir("..") // the font files live in the repository root
+	invoiceWith := func(change func(d *invoiceRequestData)) PdfType {
+		logger := zerolog.Nop()
+		invoice := NewInvoice(&logger)
+		invoice.data = loadExample[invoiceRequestData](t, "pdfType/pdfInvoiceExample.json")
+		invoice.data.SenderInfo.MimeLogoUrl = ""
+		change(&invoice.data)
+		return invoice
+	}
+	deliveryNoteWith := func(change func(d *deliveryNodeRequestData)) PdfType {
+		logger := zerolog.Nop()
+		deliveryNote := NewDeliveryNode(&logger)
+		deliveryNote.data = loadExample[deliveryNodeRequestData](t, "pdfType/pdfDeliveryNoteExample.json")
+		deliveryNote.data.SenderInfo.MimeLogoUrl = ""
+		change(&deliveryNote.data)
+		return deliveryNote
+	}
+	tooWideNumber := strings.Repeat("W", 40)
+	longText := strings.Repeat("Lange Strasse ", 30)
+
+	tests := []struct {
+		name       string
+		document   PdfType
+		wantPrefix string   // the start of the error for the log
+		wantParts  []string // parts of the text the client gets
+	}{
+		{
+			name:       "invoice customer number wider than the info block",
+			document:   invoiceWith(func(d *invoiceRequestData) { d.InvoiceMeta.CustomerNumber = tooWideNumber }),
+			wantPrefix: "generate invoice PDF: ",
+			wantParts:  []string{`"` + tooWideNumber + `"`, "too long for the DIN 5008 info block"},
+		},
+		{
+			name:       "invoice with more info entries than the info block holds",
+			document:   invoiceWith(func(d *invoiceRequestData) { d.InvoiceMeta.CustomMetaData = customMetaData(8) }),
+			wantPrefix: "generate invoice PDF: ",
+			wantParts:  []string{"info block is too long", "needs 11 lines", "holds 10"},
+		},
+		{
+			name:       "invoice sender address taller than the sender field",
+			document:   invoiceWith(func(d *invoiceRequestData) { d.SenderAddress.CompanyName = longText }),
+			wantPrefix: "generate invoice PDF: ",
+			wantParts:  []string{"sender address is too long for the DIN 5008 sender field"},
+		},
+		{
+			name:       "delivery note customer number wider than the info block",
+			document:   deliveryNoteWith(func(d *deliveryNodeRequestData) { d.DeliveryMeta.CustomerNumber = tooWideNumber }),
+			wantPrefix: "generate delivery note PDF: ",
+			wantParts:  []string{`"` + tooWideNumber + `"`, "too long for the DIN 5008 info block"},
+		},
+		{
+			name:       "delivery note receiver address taller than the receiver field",
+			document:   deliveryNoteWith(func(d *deliveryNodeRequestData) { d.ReceiverAddress.Address.Road = longText }),
+			wantPrefix: "generate delivery note PDF: ",
+			wantParts:  []string{"receiver address is too long for the DIN 5008 receiver field"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pdf, err := tt.document.GeneratePDF()
+
+			if pdf != nil {
+				t.Errorf("got a PDF together with the error %v", err)
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tt.wantPrefix) {
+				t.Fatalf("error %v does not start with %q", err, tt.wantPrefix)
+			}
+			var requestError *RequestError
+			if !errors.As(err, &requestError) {
+				t.Fatalf("error %v is no *RequestError", err)
+			}
+			if requestError.Status != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d", requestError.Status, http.StatusBadRequest)
+			}
+			for _, part := range tt.wantParts {
+				if !strings.Contains(requestError.ClientMessage, part) {
+					t.Errorf("client message %q does not contain %q", requestError.ClientMessage, part)
+				}
+			}
+		})
+	}
+}
+
 func TestGeneratePDF_generationErrorNamesDocumentAndCause(t *testing.T) {
 	t.Chdir("..") // the font files live in the repository root
 	logger := zerolog.Nop()
@@ -136,6 +221,11 @@ func TestGeneratePDF_generationErrorNamesDocumentAndCause(t *testing.T) {
 			}
 			if pdf != nil {
 				t.Errorf("got a PDF together with the error %q", err)
+			}
+			// a fault of the generation is no error in the request
+			var requestError *RequestError
+			if errors.As(err, &requestError) {
+				t.Errorf("error %q is a *RequestError, want a server fault", err)
 			}
 			var urlErr *url.Error
 			if tt.wantURLErr && !errors.As(err, &urlErr) {

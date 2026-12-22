@@ -1,10 +1,12 @@
 package din5008a
 
 import (
+	"SimpleInvoice/config"
 	"SimpleInvoice/generator"
 	"bytes"
 	"cmp"
 	"errors"
+	"fmt"
 	"math"
 	"net/url"
 	"regexp"
@@ -88,6 +90,21 @@ func infoLines(count int) []InfoData {
 	return data
 }
 
+// assertFitError fails when err is no FitError or the text it has for the client misses one of the wanted parts.
+func assertFitError(t *testing.T, err error, wantParts ...string) {
+	t.Helper()
+
+	var fitError *FitError
+	if !errors.As(err, &fitError) {
+		t.Fatalf("error %v is no *FitError", err)
+	}
+	for _, part := range wantParts {
+		if !strings.Contains(fitError.Message, part) {
+			t.Errorf("client text %q does not contain %q", fitError.Message, part)
+		}
+	}
+}
+
 func TestMetaInfo_staysInsideTheDINInfoBlock(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -97,9 +114,10 @@ func TestMetaInfo_staysInsideTheDINInfoBlock(t *testing.T) {
 		{name: "three lines like the delivery note", data: infoLines(3)},
 		// a 10 pt line plus the 3 mm line gap is 6.53 mm; 10 lines end at 32 + 10 * 6.53 - 3 = 94.28 mm
 		{name: "ten lines end just above the block's bottom at 95 mm", data: infoLines(10)},
-		{name: "eleven lines end below the block", data: infoLines(11), wantParts: []string{"MetaInfo", "11 info lines", "y 100.81", "95.00"}},
-		{name: "fifteen lines like an invoice with 12 custom entries", data: infoLines(15), wantParts: []string{"MetaInfo", "15 info lines", "95.00"}},
-		{name: "value too wide for the 75 mm block", data: []InfoData{{Name: "Projekt:", Value: strings.Repeat("W", 60)}}, wantParts: []string{"MetaInfo", "mm wide", "75.00"}},
+		{name: "eleven lines end below the block", data: infoLines(11), wantParts: []string{"info block is too long", "needs 11 lines", "holds 10"}},
+		{name: "fifteen lines like an invoice with 12 custom entries", data: infoLines(15), wantParts: []string{"info block is too long", "needs 15 lines", "holds 10"}},
+		{name: "a value with a line break takes two lines", data: append(infoLines(9), InfoData{Name: "Projekt:", Value: "Zeile 1\nZeile 2"}), wantParts: []string{"needs 11 lines", "holds 10"}},
+		{name: "value too wide for the 75 mm block", data: []InfoData{{Name: "Projekt:", Value: strings.Repeat("W", 60)}}, wantParts: []string{`"Projekt:"`, `"` + strings.Repeat("W", 60) + `"`, "too long for the DIN 5008 info block", "75.00 mm"}},
 	}
 
 	for _, tt := range tests {
@@ -115,8 +133,152 @@ func TestMetaInfo_staysInsideTheDINInfoBlock(t *testing.T) {
 				}
 				return
 			}
-			assertMessage(t, err, tt.wantParts...)
+			assertMessage(t, err, "MetaInfo")
+			assertFitError(t, err, tt.wantParts...)
 		})
+	}
+}
+
+// infoRow is the name and the value MetaInfo printed on one row, found by their text.
+func infoRow(t *testing.T, lines []printedLine, name string, value string) (nameLine printedLine, valueLine printedLine) {
+	t.Helper()
+
+	for _, line := range lines {
+		switch line.text {
+		case name:
+			nameLine = line
+		case value:
+			valueLine = line
+		}
+	}
+	if nameLine.text == "" || valueLine.text == "" {
+		t.Fatalf("found name %q and value %q in %+v, want both", nameLine.text, valueLine.text, lines)
+	}
+
+	return nameLine, valueLine
+}
+
+func TestMetaInfo_everyValueStaysNextToItsName(t *testing.T) {
+	tests := []struct {
+		name     string
+		data     []InfoData
+		rows     [][2]string // the name and the value that have to share a row
+		notShown string      // a name that must not be printed, empty for none
+	}{
+		{
+			name:     "an entry with an empty value is dropped with its name",
+			data:     []InfoData{{Name: "Kundennummer:", Value: ""}, {Name: "Rechnungsnummer:", Value: "R-123"}, {Name: "Datum:", Value: "11.01.2023"}},
+			rows:     [][2]string{{"Rechnungsnummer:", "R-123"}, {"Datum:", "11.01.2023"}},
+			notShown: "Kundennummer:",
+		},
+		{
+			name: "a value with a line break does not move the rows below it",
+			data: []InfoData{{Name: "Projekt:", Value: "Zeile 1\nZeile 2"}, {Name: "Datum:", Value: "11.01.2023"}},
+			rows: [][2]string{{"Projekt:", "Zeile 1"}, {"Datum:", "11.01.2023"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pdfGen := letterGenerator(t)
+
+			MetaInfo(pdfGen, tt.data)
+
+			if err := pdfGen.GetError(); err != nil {
+				t.Fatalf("MetaInfo() error = %v", err)
+			}
+			lines := printedLines(t, pdfGen, FontSize10)
+			previousTop := 0.
+			for _, row := range tt.rows {
+				nameLine, valueLine := infoRow(t, lines, row[0], row[1])
+				if math.Abs(nameLine.top-valueLine.top) > 0.01 {
+					t.Errorf("name %q at y %.2f and value %q at y %.2f, want them on one row", row[0], nameLine.top, row[1], valueLine.top)
+				}
+				if nameLine.top <= previousTop {
+					t.Errorf("row %q at y %.2f is not below the row before at y %.2f", row[0], nameLine.top, previousTop)
+				}
+				previousTop = nameLine.top
+			}
+			for _, line := range lines {
+				if tt.notShown != "" && line.text == tt.notShown {
+					t.Errorf("printed %q, want it dropped", tt.notShown)
+				}
+			}
+		})
+	}
+}
+
+// drawnLine is a line drawn on a page: its start and end point in mm from the top left page corner.
+type drawnLine struct {
+	x1, y1, x2, y2 float64
+}
+
+// lineOperator matches one line the PDF library draws: "<x1> <y1> m <x2> <y2> l S", in pt from the bottom left corner.
+var lineOperator = regexp.MustCompile(`(-?[\d.]+) (-?[\d.]+) m (-?[\d.]+) (-?[\d.]+) l S`)
+
+// drawnLines closes the document, renders it uncompressed and returns the lines it draws.
+func drawnLines(t *testing.T, pdfGen *generator.PDFGenerator) []drawnLine {
+	t.Helper()
+
+	pdfGen.GetPdf().SetCompression(false)
+	var output bytes.Buffer
+	if err := pdfGen.GetPdf().Output(&output); err != nil {
+		t.Fatalf("render PDF: %v", err)
+	}
+
+	var lines []drawnLine
+	for _, match := range lineOperator.FindAllStringSubmatch(output.String(), -1) {
+		var point [4]float64
+		for i := range point {
+			point[i], _ = strconv.ParseFloat(match[i+1], 64)
+		}
+		lines = append(lines, drawnLine{x1: point[0] * mmPerPt, y1: Height - point[1]*mmPerPt, x2: point[2] * mmPerPt, y2: Height - point[3]*mmPerPt})
+	}
+
+	return lines
+}
+
+func TestMetaInfo_withoutAnyValueDrawsNothing(t *testing.T) {
+	tests := []struct {
+		name string
+		data []InfoData
+	}{
+		{name: "no entries", data: nil},
+		{name: "only empty values", data: []InfoData{{Name: "Kundennummer:", Value: ""}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pdfGen := letterGenerator(t)
+
+			MetaInfo(pdfGen, tt.data)
+
+			if err := pdfGen.GetError(); err != nil {
+				t.Fatalf("MetaInfo() error = %v", err)
+			}
+			if lines := drawnLines(t, pdfGen); len(lines) != 0 {
+				t.Errorf("drew %+v, want nothing", lines)
+			}
+		})
+	}
+}
+
+func TestMetaInfo_valueColumnPastTheBodyMarginPrints(t *testing.T) {
+	// the name takes most of the 75 mm block, so its value starts right of the body margin at 190 mm
+	pdfGen := letterGenerator(t)
+	name := strings.Repeat("W", 20)
+	if width := pdfGen.ComputeStringLength(name); MetaInfoStartX+width+2 <= BodyStopX {
+		t.Fatalf("the name is %.2f mm wide, want its value to start right of %.2f mm", width, float64(BodyStopX))
+	}
+
+	MetaInfo(pdfGen, []InfoData{{Name: name, Value: "K1"}})
+
+	if err := pdfGen.GetError(); err != nil {
+		t.Fatalf("MetaInfo() error = %v", err)
+	}
+	_, value := infoRow(t, printedLines(t, pdfGen, FontSize10), name, "K1")
+	if value.x <= BodyStopX {
+		t.Errorf("value starts at x %.2f, want it right of the body margin %.2f", value.x, float64(BodyStopX))
 	}
 }
 
@@ -201,10 +363,11 @@ func assertLinesInField(t *testing.T, pdfGen *generator.PDFGenerator, lines []pr
 	}
 }
 
-func TestSenderAdresse_returnAddressStaysInsideTheSenderFieldWithoutOverlap(t *testing.T) {
-	const senderLineStep = FontSizeSender8*mmPerPt + FontGabSender8
-	sender := func(companyName string, road string) FullAdresse {
-		var address FullAdresse
+func TestSenderAddress_returnAddressStaysInsideTheSenderFieldWithoutOverlap(t *testing.T) {
+	// the sender field is set in 8 pt with a 0.5 mm line gap
+	const senderLineStep = 8*mmPerPt + 0.5
+	sender := func(companyName string, road string) FullAddress {
+		var address FullAddress
 		address.CompanyName = companyName
 		address.Address.Road = road
 		address.Address.HouseNumber = "42"
@@ -216,57 +379,111 @@ func TestSenderAdresse_returnAddressStaysInsideTheSenderFieldWithoutOverlap(t *t
 
 	tests := []struct {
 		name        string
-		address     FullAdresse
+		address     FullAddress
 		minLines    int    // one line each, plus at least one for a text wider than the 80 mm field
-		companyText string // the start of the line block of the company and name, printed below the road block
+		companyText string // the start of the line block of the company and name, printed above the road block
 	}{
 		{name: "one line each", address: sender("Musterfirma GbR", "Musterstrasse"), minLines: 2, companyText: "Musterfirma GbR"},
 		{name: "a company name wider than the field wraps", address: sender(longName, "Musterstrasse"), minLines: 3, companyText: "Mustermann"},
 		{name: "a road wider than the field wraps", address: sender("Musterfirma GbR", strings.Repeat("Lange Strasse ", 6)), minLines: 3, companyText: "Musterfirma GbR"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pdfGen := letterGenerator(t)
+		// the place of the lines must not depend on the font size and line gap the generator had before
+		for _, before := range []struct{ size, gap float64 }{{size: 10, gap: 1.3}, {size: 12, gap: 3}} {
+			t.Run(fmt.Sprintf("%s, %g pt and %g mm before", tt.name, before.size, before.gap), func(t *testing.T) {
+				pdfGen := letterGenerator(t)
+				pdfGen.SetFontSize(before.size)
+				pdfGen.SetFontGapY(before.gap)
 
-			SenderAdresse(pdfGen, tt.address)
+				SenderAddress(pdfGen, tt.address)
 
-			if err := pdfGen.GetError(); err != nil {
-				t.Fatalf("SenderAdresse() error = %v", err)
-			}
-			pdfGen.SetFontSize(FontSizeSender8)
-			lines := printedLines(t, pdfGen, FontSizeSender8)
-			if len(lines) < tt.minLines {
-				t.Fatalf("printed %d lines, want at least %d: %+v", len(lines), tt.minLines, lines)
-			}
-			assertLinesInField(t, pdfGen, lines, FontSizeSender8, senderLineStep, AddressSenderTextStartX, AddressSenderTextStopX, AddressSenderTextStartY, AddressSenderTextStopY)
-			// the last line keeps its place: one 10 pt line plus the 1 mm gap above the field's bottom
-			if last := lines[len(lines)-1]; math.Abs(last.top-(AddressSenderTextStopY-(10*mmPerPt+1))) > 0.01 {
-				t.Errorf("last line %q starts at y %.2f, want %.2f", last.text, last.top, AddressSenderTextStopY-(10*mmPerPt+1))
-			}
-			// the road block lies above the block of the company and name, which starts with companyText
-			firstCompanyLine := slices.IndexFunc(lines, func(line printedLine) bool { return strings.HasPrefix(line.text, tt.companyText) })
-			for i, line := range lines {
-				isRoad := strings.Contains(line.text, "Strasse") || strings.Contains(line.text, "Musterstadt")
-				if isRoad != (i < firstCompanyLine) {
-					t.Errorf("line %d %q is on the wrong side of the company block starting at line %d", i, line.text, firstCompanyLine)
+				if err := pdfGen.GetError(); err != nil {
+					t.Fatalf("SenderAddress() error = %v", err)
 				}
-			}
-		})
+				// the generator gets back the size and gap it had
+				if pdfGen.GetFontSize() != before.size || pdfGen.GetFontGapY() != before.gap {
+					t.Errorf("after SenderAddress the generator has %g pt and %g mm, want %g pt and %g mm", pdfGen.GetFontSize(), pdfGen.GetFontGapY(), before.size, before.gap)
+				}
+				pdfGen.SetFontSize(FontSizeSender8)
+				lines := printedLines(t, pdfGen, FontSizeSender8)
+				if len(lines) < tt.minLines {
+					t.Fatalf("printed %d lines, want at least %d: %+v", len(lines), tt.minLines, lines)
+				}
+				assertLinesInField(t, pdfGen, lines, FontSizeSender8, senderLineStep, AddressSenderTextStartX, AddressSenderTextStopX, AddressSenderTextStartY, AddressSenderTextStopY)
+				// the text is written upwards from the field's bottom: the last line starts one sender line step above it
+				if last := lines[len(lines)-1]; math.Abs(last.top-(AddressSenderTextStopY-senderLineStep)) > 0.01 {
+					t.Errorf("last line %q starts at y %.2f, want %.2f", last.text, last.top, AddressSenderTextStopY-senderLineStep)
+				}
+				// the lines follow each other one sender line step apart
+				for i := 1; i < len(lines); i++ {
+					if step := lines[i].top - lines[i-1].top; math.Abs(step-senderLineStep) > 0.01 {
+						t.Errorf("lines %q and %q are %.2f mm apart, want %.2f", lines[i-1].text, lines[i].text, step, senderLineStep)
+					}
+				}
+				// the block of the company and name, which starts with companyText, lies above the road block
+				firstRoadLine := slices.IndexFunc(lines, func(line printedLine) bool {
+					return strings.Contains(line.text, "Strasse") || strings.Contains(line.text, "Musterstadt")
+				})
+				if !strings.HasPrefix(lines[0].text, tt.companyText) {
+					t.Errorf("first line %q, want the company block starting with %q", lines[0].text, tt.companyText)
+				}
+				for i, line := range lines[firstRoadLine:] {
+					if strings.HasPrefix(line.text, tt.companyText) {
+						t.Errorf("line %d %q of the company block lies below the road block", firstRoadLine+i, line.text)
+					}
+				}
+			})
+		}
 	}
 
-	t.Run("a return address taller than the field is an error", func(t *testing.T) {
+	t.Run("a return address taller than the field is a fit error", func(t *testing.T) {
 		pdfGen := letterGenerator(t)
 
-		SenderAdresse(pdfGen, sender(strings.Repeat(longName, 3), "Musterstrasse"))
+		SenderAddress(pdfGen, sender(strings.Repeat(longName, 3), "Musterstrasse"))
 
-		assertMessage(t, pdfGen.GetError(), "SenderAdresse", "DIN 5008 sender field")
+		assertMessage(t, pdfGen.GetError(), "SenderAddress")
+		assertFitError(t, pdfGen.GetError(), "sender address is too long for the DIN 5008 sender field", "holds 5")
 	})
 }
 
-func TestReceiverAdresse_addressStaysInsideTheReceiverFieldWithoutOverlap(t *testing.T) {
-	const receiverLineStep = FontSize10*mmPerPt + FontGabSender8
-	receiver := func(road string) FullAdresse {
-		var address FullAdresse
+func TestReceiverAddress_nameJoinsOnlyItsGivenParts(t *testing.T) {
+	tests := []struct {
+		name                     string
+		title, forename, surname string
+		wantNameLine             string
+	}{
+		{name: "title and surname without forename", title: "Dr.", surname: "Mustermann", wantNameLine: "Dr. Mustermann"},
+		{name: "forename only", forename: "Max", wantNameLine: "Max"},
+		{name: "all parts", title: "Prof.", forename: "Max", surname: "Mustermann", wantNameLine: "Prof. Max Mustermann"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var address FullAddress
+			address.NameTitle, address.FullForename, address.FullSurname = tt.title, tt.forename, tt.surname
+			address.Address.Road, address.Address.ZipCode, address.Address.CityName = "Musterstrasse", "04321", "Catcity"
+			pdfGen := letterGenerator(t)
+
+			ReceiverAddress(pdfGen, address)
+
+			if err := pdfGen.GetError(); err != nil {
+				t.Fatalf("ReceiverAddress() error = %v", err)
+			}
+			pdfGen.SetFontSize(FontSize10)
+			lines := printedLines(t, pdfGen, FontSize10)
+			// the name line is the first line, the road line without a house number has no trailing space
+			if len(lines) != 3 || lines[0].text != tt.wantNameLine || lines[1].text != "Musterstrasse" {
+				t.Errorf("printed %+v, want the name line %q, then %q", lines, tt.wantNameLine, "Musterstrasse")
+			}
+		})
+	}
+}
+
+func TestReceiverAddress_addressStaysInsideTheReceiverFieldWithoutOverlap(t *testing.T) {
+	// the receiver field is set in 10 pt with a 1 mm line gap, which matches the 6 lines of the field in the DIN 5008 template
+	const receiverLineStep = 10*mmPerPt + 1
+	receiver := func(road string) FullAddress {
+		var address FullAddress
 		address.CompanyName = "Musterfirma GbR"
 		address.Address.Road = road
 		address.Address.HouseNumber = "11a"
@@ -278,10 +495,10 @@ func TestReceiverAdresse_addressStaysInsideTheReceiverFieldWithoutOverlap(t *tes
 	t.Run("a road wider than the field wraps inside it", func(t *testing.T) {
 		pdfGen := letterGenerator(t)
 
-		ReceiverAdresse(pdfGen, receiver(strings.Repeat("Lange Strasse ", 6)))
+		ReceiverAddress(pdfGen, receiver(strings.Repeat("Lange Strasse ", 6)))
 
 		if err := pdfGen.GetError(); err != nil {
-			t.Fatalf("ReceiverAdresse() error = %v", err)
+			t.Fatalf("ReceiverAddress() error = %v", err)
 		}
 		pdfGen.SetFontSize(FontSize10)
 		lines := printedLines(t, pdfGen, FontSize10)
@@ -289,14 +506,20 @@ func TestReceiverAdresse_addressStaysInsideTheReceiverFieldWithoutOverlap(t *tes
 			t.Fatalf("printed %d lines, want the road wrapped: %+v", len(lines), lines)
 		}
 		assertLinesInField(t, pdfGen, lines, FontSize10, receiverLineStep, AddressReceiverTextStartX, AddressReceiverTextStopX, AddressReceiverTextStartY, AddressReceiverTextStopY)
+		for i := 1; i < len(lines); i++ {
+			if step := lines[i].top - lines[i-1].top; math.Abs(step-receiverLineStep) > 0.01 {
+				t.Errorf("lines %q and %q are %.2f mm apart, want %.2f", lines[i-1].text, lines[i].text, step, receiverLineStep)
+			}
+		}
 	})
 
-	t.Run("an address taller than the field is an error", func(t *testing.T) {
+	t.Run("an address taller than the field is a fit error", func(t *testing.T) {
 		pdfGen := letterGenerator(t)
 
-		ReceiverAdresse(pdfGen, receiver(strings.Repeat("Lange Strasse ", 30)))
+		ReceiverAddress(pdfGen, receiver(strings.Repeat("Lange Strasse ", 30)))
 
-		assertMessage(t, pdfGen.GetError(), "ReceiverAdresse", "DIN 5008 receiver field")
+		assertMessage(t, pdfGen.GetError(), "ReceiverAddress")
+		assertFitError(t, pdfGen.GetError(), "receiver address is too long for the DIN 5008 receiver field", "holds 6")
 	})
 }
 
@@ -315,9 +538,189 @@ func TestMetaInfo_entryReachingPastTheBodyMarginButInsideTheBlockStaysOneLine(t 
 	if err := pdfGen.GetError(); err != nil {
 		t.Fatalf("MetaInfo() error = %v", err)
 	}
-	// three entries, one 10 pt line (25.4/72 mm per pt) and one 3 mm gap each
-	if _, y := pdfGen.GetCursor(); math.Abs(y-(MetaInfoStartY+3*(10*25.4/72+FontGab10))) > 1e-9 {
-		t.Errorf("cursor y after the values = %.4f, want %.4f (one line per entry)", y, MetaInfoStartY+3*(10*25.4/72+FontGab10))
+	// three entries, each name and value on one line: six printed lines, the long value whole on its name's row
+	lines := printedLines(t, pdfGen, FontSize10)
+	if len(lines) != 6 {
+		t.Errorf("printed %+v, want one line per name and value", lines)
+	}
+	if nameLine, valueLine := infoRow(t, lines, name, value); math.Abs(nameLine.top-valueLine.top) > 0.01 {
+		t.Errorf("value %q at y %.2f, want it on the row of its name at y %.2f", value, valueLine.top, nameLine.top)
+	}
+}
+
+func TestFooter_aPageBreakKeepsTheLineGapOfTheBody(t *testing.T) {
+	logger := zerolog.Nop()
+	var pdfGen *generator.PDFGenerator
+	pdfGen, err := generator.NewPDFGenerator(generator.MetaData{FontName: "Arial", FontGapY: 1.3, FontSize: 10, Unit: "mm"}, false, &logger, func() {},
+		func(isLastPage bool) {
+			if _, err := Footer(func(maxFooterHeight float64) float64 { return 280 }, pdfGen); err != nil {
+				t.Errorf("Footer() error = %v", err)
+			}
+		})
+	if err != nil {
+		t.Fatalf("create generator: %v", err)
+	}
+	pdfGen.NewPage()
+	// the body text of a letter: 12 pt with its 3.6 mm gap
+	pdfGen.SetFontSize(12)
+	pdfGen.SetFontGapY(3.6)
+
+	// the footer of the first page runs inside the page break
+	pdfGen.NewPage()
+
+	if pdfGen.GetFontSize() != 12 || pdfGen.GetFontGapY() != 3.6 {
+		t.Errorf("after the page break the body has %g pt and %g mm, want 12 pt and 3.6 mm", pdfGen.GetFontSize(), pdfGen.GetFontGapY())
+	}
+}
+
+// pagesGenerator returns letterGenerator with bottom margin marginBottom (the automatic page break on) and pages pages.
+func pagesGenerator(t *testing.T, marginBottom float64, pages int) *generator.PDFGenerator {
+	t.Helper()
+
+	logger := zerolog.Nop()
+	pdfGen, err := generator.NewPDFGenerator(generator.MetaData{
+		FontName:     "Arial",
+		FontGapY:     1,
+		FontSize:     10,
+		MarginLeft:   BodyStartX,
+		MarginTop:    AddressSenderTextStartY,
+		MarginRight:  Width - BodyStopX,
+		MarginBottom: marginBottom,
+		Unit:         "mm",
+	}, false, &logger, func() {}, func(isLastPage bool) {})
+	if err != nil {
+		t.Fatalf("create generator: %v", err)
+	}
+	for range pages {
+		pdfGen.NewPage()
+	}
+
+	return pdfGen
+}
+
+func TestPageNumberingCustom_footerStartOutsideTheFooterRangeIsAnErrorNamingIt(t *testing.T) {
+	for _, footerStartY := range []float64{0, 50, 300} {
+		t.Run(fmt.Sprint(footerStartY), func(t *testing.T) {
+			pdfGen := pagesGenerator(t, 0, 2)
+
+			PageNumberingCustom("Seite", pdfGen, footerStartY, false)
+
+			assertMessage(t, pdfGen.GetError(), "PageNumberingCustom", fmt.Sprintf("footerStartY %.2f", footerStartY), "(103.46, 297.00]")
+		})
+	}
+}
+
+func TestPageNumberingCustom_pageNumberBelowTheBreakAddsNoPageAndKeepsTheBreakSetting(t *testing.T) {
+	// the body ends 20 mm above the page bottom, the page numbers lie below that, above a footer starting at 292 mm
+	pdfGen := pagesGenerator(t, 20, 2)
+
+	PageNumberingCustom("Seite", pdfGen, 292, false)
+
+	if err := pdfGen.GetError(); err != nil {
+		t.Fatalf("PageNumberingCustom() error = %v", err)
+	}
+	if pages := pdfGen.GetTotalNumber(); pages != 2 {
+		t.Errorf("the document has %d pages, want 2", pages)
+	}
+	if auto, margin := pdfGen.GetPdf().GetAutoPageBreak(); !auto || margin != 20 {
+		t.Errorf("automatic page break is %t at %g mm, want on at 20 mm", auto, margin)
+	}
+}
+
+func TestPageNumberMarginBottom_bodyEndsTheMarginAboveThePrintedPageNumber(t *testing.T) {
+	const footerStartY = 280.
+	pdfGen := pagesGenerator(t, 0, 2)
+
+	PageNumberingCustom("Seite", pdfGen, footerStartY, false)
+
+	if err := pdfGen.GetError(); err != nil {
+		t.Fatalf("PageNumberingCustom() error = %v", err)
+	}
+	lines := printedLines(t, pdfGen, 10)
+	if len(lines) != 2 {
+		t.Fatalf("printed %+v, want one page number per page", lines)
+	}
+	// the 10 pt page number ends 4.23 mm above the footer, the body ends 4.23 mm above the page number
+	wantTop := footerStartY - 4.23 - 10*mmPerPt
+	for _, line := range lines {
+		if math.Abs(line.top-wantTop) > 0.01 {
+			t.Errorf("page number %q starts at y %.2f, want %.2f", line.text, line.top, wantTop)
+		}
+	}
+	if got, want := PageNumberMarginBottom(footerStartY), Height-(wantTop-4.23); math.Abs(got-want) > 1e-9 {
+		t.Errorf("PageNumberMarginBottom(%g) = %.4f, want %.4f", footerStartY, got, want)
+	}
+}
+
+func TestSetContentTextStyle_appliesTheConfiguredDINSizeWithItsGap(t *testing.T) {
+	keepContentTextSize := func(t *testing.T, size float64) {
+		t.Helper()
+		previous := config.Pdf.ContentTextSize
+		config.Pdf.ContentTextSize = size
+		t.Cleanup(func() { config.Pdf.ContentTextSize = previous })
+	}
+	// the DIN 5008 content text sizes with their line gaps
+	for _, tt := range []struct{ size, gap float64 }{{size: 10, gap: 3}, {size: 11, gap: 3.3}, {size: 12, gap: 3.6}} {
+		t.Run(fmt.Sprintf("%g pt", tt.size), func(t *testing.T) {
+			keepContentTextSize(t, tt.size)
+			pdfGen := letterGenerator(t)
+
+			SetContentTextStyle(pdfGen)
+
+			if pdfGen.GetError() != nil || pdfGen.GetFontSize() != tt.size || pdfGen.GetFontGapY() != tt.gap {
+				t.Errorf("generator has %g pt and %g mm (error %v), want %g pt and %g mm", pdfGen.GetFontSize(), pdfGen.GetFontGapY(), pdfGen.GetError(), tt.size, tt.gap)
+			}
+		})
+	}
+
+	for _, size := range []float64{0, 9, 10.5, 13} {
+		t.Run(fmt.Sprintf("%g pt is an error", size), func(t *testing.T) {
+			keepContentTextSize(t, size)
+			pdfGen := letterGenerator(t)
+
+			SetContentTextStyle(pdfGen)
+
+			assertMessage(t, pdfGen.GetError(), "config.Pdf.ContentTextSize", "10, 11 or 12", fmt.Sprintf("got %g", size))
+		})
+	}
+}
+
+func TestShowDebugFrame_drawsEveryDINFieldAsAFrame(t *testing.T) {
+	const marginBottom = 20.
+	pdfGen := pagesGenerator(t, marginBottom, 1)
+	logger := zerolog.Nop()
+
+	ShowDebugFrame(pdfGen, &logger)
+
+	if err := pdfGen.GetError(); err != nil {
+		t.Fatalf("ShowDebugFrame() error = %v", err)
+	}
+	lines := drawnLines(t, pdfGen)
+	// the fields of the DIN 5008 Form A template; the body reaches down to the bottom margin
+	frames := []struct {
+		name                     string
+		left, top, right, bottom float64
+	}{
+		{name: "letterhead", left: 0, top: 0, right: 210, bottom: 27},
+		{name: "sender", left: 25, top: 27, right: 105, bottom: 44.7},
+		{name: "receiver", left: 25, top: 44.7, right: 105, bottom: 72},
+		{name: "info block", left: 125, top: 32, right: 200, bottom: 95},
+		{name: "body", left: 25, top: 103.46, right: 190, bottom: 297 - marginBottom},
+	}
+	if len(lines) != 4*len(frames) {
+		t.Errorf("drew %d lines, want 4 for each of the %d frames", len(lines), len(frames))
+	}
+	const tolerance = 0.01 // the library writes positions rounded to 0.01 pt
+	near := func(a, b float64) bool { return math.Abs(a-b) < tolerance }
+	hasEdge := func(x1, y1, x2, y2 float64) bool {
+		return slices.ContainsFunc(lines, func(l drawnLine) bool {
+			return near(l.x1, x1) && near(l.y1, y1) && near(l.x2, x2) && near(l.y2, y2) || near(l.x1, x2) && near(l.y1, y2) && near(l.x2, x1) && near(l.y2, y1)
+		})
+	}
+	for _, f := range frames {
+		if !hasEdge(f.left, f.top, f.right, f.top) || !hasEdge(f.left, f.bottom, f.right, f.bottom) || !hasEdge(f.left, f.top, f.left, f.bottom) || !hasEdge(f.right, f.top, f.right, f.bottom) {
+			t.Errorf("the %s frame [%g, %g] x [%g, %g] misses an edge in %+v", f.name, f.left, f.right, f.top, f.bottom, lines)
+		}
 	}
 }
 

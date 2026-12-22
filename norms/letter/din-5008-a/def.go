@@ -8,19 +8,25 @@ const (
 	Width  = dinA4.Width
 	Height = dinA4.Height
 
-	FontSizeSender8   = 8
-	FontGabSender8    = 0.5
-	FontSizeReceiver8 = 8
-	FontGabReceiver8  = 1
+	// the return address in the sender field
+	FontSizeSender8 = 8
+	FontGapSender8  = 0.5
+	// the receiver address is set in FontSize10, the size of the body text in the DIN 5008 template;
+	// with this gap 6 lines fit the receiver field, as the template's address zone shows
+	FontGapReceiver = 1
+	// the footer text, set in FontSize10
+	FontGapFooter = 1
 
+	// the DIN 5008 content text sizes, each with its line gap below
 	FontSize10 = 10.
 	FontSize11 = 11.
 	FontSize12 = 12.
 
-	LineSpacing = 1.3 // line spacing factor (130%)
-	FontGab10   = 3.
-	FontGab11   = 3.3
-	FontGab12   = 3.6
+	// LineSpacing is the line spacing DIN 5008 states for content text (130%); the gaps below are not derived from it
+	LineSpacing = 1.3
+	FontGap10   = 3.
+	FontGap11   = 3.3
+	FontGap12   = 3.6
 
 	HeaderStartX = 0.
 	HeaderStartY = 0.
@@ -49,7 +55,7 @@ const (
 	MarginPageNumberY = 4.23
 )
 
-type FullAdresse struct {
+type FullAddress struct {
 	FullForename string `json:"fullForename"`
 	FullSurname  string `json:"fullSurname"`
 	NameTitle    string `json:"nameTitle"`

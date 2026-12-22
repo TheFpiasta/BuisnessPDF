@@ -44,6 +44,9 @@ type pdf struct {
 	// RepeatTableHeader prints a table's header again at the top of every page its rows continue on;
 	// a row that does not fit the rest of a page then moves whole to the next page. Off prints the header once.
 	RepeatTableHeader bool
+	// ContentTextSize is the font size in pt of a letter's content text (opening text, tables, closing text, signature block):
+	// one of the DIN 5008 sizes 10, 11 or 12, each printed with its DIN 5008 line gap. Any other value fails every letter.
+	ContentTextSize float64
 }
 
 // logging holds the settings of the log.

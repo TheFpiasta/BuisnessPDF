@@ -27,19 +27,25 @@ func ForDocument[T pdfType.PdfType](queue *GenerationQueue, logger *zerolog.Logg
 // generationFailedMessage is the whole answer to every server fault; the cause only goes to the log.
 const generationFailedMessage = "the PDF could not be generated"
 
+// writeError answers err: a RequestError with its status and client message, any other error as a server fault.
+// Only a RequestError carries a text for the client.
+func writeError(w http.ResponseWriter, err error) {
+	var requestError *pdfType.RequestError
+	if errors.As(err, &requestError) {
+		http.Error(w, requestError.ClientMessage, requestError.Status)
+		return
+	}
+
+	http.Error(w, generationFailedMessage, http.StatusInternalServerError)
+}
+
 // executeHandler reads the request into handler, generates the PDF on queue and writes it as the response.
+// An error in the request, found while reading it or while generating the PDF, is answered as a RequestError.
 func executeHandler(handler pdfType.PdfType, queue *GenerationQueue, logger *zerolog.Logger, w http.ResponseWriter, r *http.Request) {
 	err := handler.SetDataFromRequest(r)
 	if err != nil {
 		logRequest(logger.Error(), r, "%v", err)
-
-		// only a RequestError carries a text for the client; any other error is a server fault
-		var requestError *pdfType.RequestError
-		if errors.As(err, &requestError) {
-			http.Error(w, requestError.ClientMessage, requestError.Status)
-			return
-		}
-		http.Error(w, generationFailedMessage, http.StatusInternalServerError)
+		writeError(w, err)
 		return
 	}
 
@@ -73,7 +79,7 @@ func executeHandler(handler pdfType.PdfType, queue *GenerationQueue, logger *zer
 	}
 	if err != nil {
 		logRequest(logger.Error(), r, "%v", err)
-		http.Error(w, generationFailedMessage, http.StatusInternalServerError)
+		writeError(w, err)
 		return
 	}
 

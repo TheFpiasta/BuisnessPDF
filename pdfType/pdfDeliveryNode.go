@@ -21,8 +21,8 @@ type DeliveryNode struct {
 }
 
 type deliveryNodeRequestData struct {
-	SenderAddress   din5008a.FullAdresse `json:"senderAddress"`
-	ReceiverAddress din5008a.FullAdresse `json:"receiverAddress"`
+	SenderAddress   din5008a.FullAddress `json:"senderAddress"`
+	ReceiverAddress din5008a.FullAddress `json:"receiverAddress"`
 	SenderInfo      SenderInfo           `json:"senderInfo"`
 	DeliveryMeta    struct {
 		DeliveryNodeNumber string `json:"deliveryNodeNumber"`
@@ -48,10 +48,9 @@ func NewDeliveryNode(logger *zerolog.Logger) *DeliveryNode {
 		data: deliveryNodeRequestData{},
 		meta: PdfMeta{
 			Font: pdfFont{
-				FontName:    "openSans",
-				SizeDefault: din5008a.FontSize10,
-				SizeSmall:   din5008a.FontSizeSender8,
-				SizeLarge:   din5008a.FontSize10 + 5,
+				FontName:  "openSans",
+				SizeSmall: din5008a.FontSizeSender8,
+				SizeLarge: din5008a.FontSize10 + 5,
 			},
 		},
 		logger: logger,
@@ -99,7 +98,7 @@ func (d *DeliveryNode) GeneratePDF() (*fpdf.Fpdf, error) {
 		generator.MetaData{
 			FontName:         generator.FontOpenSans,
 			FontGapY:         1.3,
-			FontSize:         d.meta.Font.SizeDefault,
+			FontSize:         din5008a.FontSize10,
 			MarginLeft:       din5008a.BodyStartX,
 			MarginTop:        din5008a.AddressSenderTextStartY,
 			MarginRight:      din5008a.Width - din5008a.BodyStopX,
@@ -131,7 +130,7 @@ func (d *DeliveryNode) GeneratePDF() (*fpdf.Fpdf, error) {
 	d.doGeneratePdf()
 
 	if err := d.pdfGen.GetError(); err != nil {
-		return nil, fmt.Errorf("generate delivery note PDF: %w", err)
+		return nil, generationError("delivery note", err)
 	}
 
 	return d.pdfGen.GetPdf(), nil
@@ -161,8 +160,7 @@ func (d *DeliveryNode) printHeadlineAndOpeningText() {
 	d.pdfGen.PrintLnPdfText(d.data.DeliveryNodeTexts.HeadlineText+" "+d.data.DeliveryMeta.DeliveryNodeNumber, "b", "L")
 
 	//opening
-	d.pdfGen.SetFontSize(din5008a.FontSize10)
-	d.pdfGen.SetFontGapY(din5008a.FontGab10)
+	din5008a.SetContentTextStyle(d.pdfGen)
 	d.pdfGen.NewLine(din5008a.BodyStartX)
 	d.pdfGen.PrintLnPdfText(d.data.DeliveryNodeTexts.OpeningText, "", "L")
 }
@@ -187,16 +185,14 @@ func (d *DeliveryNode) printDeliveryTable() {
 	var cellAlign = []string{"LM", "LM", "LM", "LM"}
 
 	d.pdfGen.NewLine(din5008a.BodyStartX)
-	d.pdfGen.SetFontSize(din5008a.FontSize10)
-	d.pdfGen.SetFontGapY(din5008a.FontGab10)
+	din5008a.SetContentTextStyle(d.pdfGen)
 	d.pdfGen.PrintTableHeader(headerCells, columnWidth, cellAlign)
 	d.pdfGen.PrintTableBody(items, columnWidth, cellAlign, headerCells...)
 
 }
 
 func (d *DeliveryNode) printClosingText() {
-	d.pdfGen.SetFontSize(din5008a.FontSize10)
-	d.pdfGen.SetFontGapY(din5008a.FontGab10)
+	din5008a.SetContentTextStyle(d.pdfGen)
 	d.pdfGen.NewLine(din5008a.BodyStartX)
 	d.pdfGen.PrintLnPdfText(d.data.DeliveryNodeTexts.Agb, "", "L")
 	d.pdfGen.NewLine(din5008a.BodyStartX)
@@ -230,8 +226,8 @@ func (d *DeliveryNode) printSignaturePart(headText string, startX float64, start
 	const marginLeft = 22.5
 	const nameLength = contentWidth - marginLeft
 	const dateLength = nameLength / 3
-	const gabLength = 5
-	const signatureLength = (nameLength/3)*2 - gabLength
+	const gapLength = 5
+	const signatureLength = (nameLength/3)*2 - gapLength
 
 	var cY float64
 
@@ -241,9 +237,9 @@ func (d *DeliveryNode) printSignaturePart(headText string, startX float64, start
 	_, cY = d.pdfGen.GetCursor()
 	d.pdfGen.SetCursor(startX, cY+1)
 	d.pdfGen.SetFontSize(d.meta.Font.SizeSmall)
-	// the name and its label stay in the column, gabLength away from the next one: the name wraps into the column,
+	// the name and its label stay in the column, gapLength away from the next one: the name wraps into the column,
 	// and the label moves below the name when it does not fit behind it (measured in the name's bold style, a little wider)
-	const textWidth = contentWidth - gabLength
+	const textWidth = contentWidth - gapLength
 	const nameLabel = "(Name)"
 	d.pdfGen.PrintPdfText(headText, "b", "L", textWidth)
 	if x, _ := d.pdfGen.GetCursor(); x+d.pdfGen.ComputeStringLength(nameLabel) > startX+textWidth {
@@ -251,7 +247,7 @@ func (d *DeliveryNode) printSignaturePart(headText string, startX float64, start
 	}
 	d.pdfGen.PrintLnPdfText(nameLabel, "", "L")
 
-	d.pdfGen.SetFontSize(d.meta.Font.SizeDefault)
+	din5008a.SetContentTextStyle(d.pdfGen)
 	d.pdfGen.NewLine(startX)
 	d.pdfGen.NewLine(startX)
 	d.pdfGen.NewLine(startX)
@@ -259,8 +255,8 @@ func (d *DeliveryNode) printSignaturePart(headText string, startX float64, start
 	//date & signature
 	_, cY = d.pdfGen.GetCursor()
 	var dateEndX = startX + dateLength
-	var signatureStartX = startX + dateLength + gabLength
-	var signatureEndX = startX + dateLength + gabLength + signatureLength
+	var signatureStartX = startX + dateLength + gapLength
+	var signatureEndX = startX + dateLength + gapLength + signatureLength
 	d.pdfGen.DrawLine(startX, cY, dateEndX, cY)
 	d.pdfGen.DrawLine(signatureStartX, cY, signatureEndX, cY)
 	_, cY = d.pdfGen.GetCursor()
@@ -270,7 +266,7 @@ func (d *DeliveryNode) printSignaturePart(headText string, startX float64, start
 	_, cY = d.pdfGen.GetCursor()
 	d.pdfGen.SetCursor(signatureStartX, cY)
 	d.pdfGen.PrintPdfText("Unterschrift", "", "L")
-	d.pdfGen.SetFontSize(din5008a.FontGab10)
+	d.pdfGen.SetFontSize(din5008a.FontGap10)
 }
 
 func (d *DeliveryNode) printFooter() {

@@ -101,6 +101,10 @@ const generationFailed = "the PDF could not be generated\n"
 func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNeeds(t *testing.T) {
 	invoiceWithBrokenLogo := readExample(t, "pdfType/pdfInvoiceExample.json")
 	invoiceWithBrokenLogo["senderInfo"].(map[string]any)["mimeLogoUrl"] = "http://[::1"
+	tooLongNumber := strings.Repeat("W", 40)
+	invoiceWithTooLongNumber := readExample(t, "pdfType/pdfInvoiceExample.json")
+	invoiceWithTooLongNumber["senderInfo"].(map[string]any)["mimeLogoUrl"] = ""
+	invoiceWithTooLongNumber["invoiceMeta"].(map[string]any)["customerNumber"] = tooLongNumber
 
 	tests := []struct {
 		name       string
@@ -108,7 +112,8 @@ func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNe
 		path       string
 		body       io.Reader
 		wantStatus int
-		wantBody   string // the whole response body
+		wantBody   string // the whole response body, or its start with bodyStart
+		bodyStart  bool
 		wantLog    string
 	}{
 		{
@@ -168,6 +173,19 @@ func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNe
 			wantBody:   generationFailed,
 			wantLog:    "POST /invoice: generate invoice PDF: MimeImageHeader: parse logo URL: ",
 		},
+		{
+			name: "invoice text too long for its DIN 5008 field is answered with what is too long",
+			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
+				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewInvoice)
+			},
+			path:       "/invoice",
+			body:       bytes.NewReader(toJSON(t, invoiceWithTooLongNumber)),
+			wantStatus: http.StatusBadRequest,
+			// "Rechnungsnummer:" is the widest name of the invoice's info block; the widths in mm follow
+			wantBody:  fmt.Sprintf("the info block name %q and value %q are too long for the DIN 5008 info block: side by side they are ", "Rechnungsnummer:", tooLongNumber),
+			bodyStart: true,
+			wantLog:   "POST /invoice: generate invoice PDF: the info block name ",
+		},
 	}
 
 	for _, tt := range tests {
@@ -181,8 +199,8 @@ func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNe
 			if recorder.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", recorder.Code, tt.wantStatus)
 			}
-			if recorder.Body.String() != tt.wantBody {
-				t.Errorf("response body = %q, want %q", recorder.Body.String(), tt.wantBody)
+			if body := recorder.Body.String(); tt.bodyStart && !strings.HasPrefix(body, tt.wantBody) || !tt.bodyStart && body != tt.wantBody {
+				t.Errorf("response body = %q, want %q", body, tt.wantBody)
 			}
 			if !strings.Contains(output.String(), tt.wantLog) {
 				t.Errorf("log output does not contain %q: %s", tt.wantLog, output.String())

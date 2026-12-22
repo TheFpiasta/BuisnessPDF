@@ -27,6 +27,7 @@ var Pdf = pdf{
 	FontDirectory:     "fonts",
 	ShowDebugFrames:   false,
 	RepeatTableHeader: false,
+	ContentTextSize:   10,
 }
 
 var Logging = logging{

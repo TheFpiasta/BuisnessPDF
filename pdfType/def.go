@@ -15,10 +15,9 @@ type PdfMeta struct {
 }
 
 type pdfFont struct {
-	FontName    string
-	SizeDefault float64
-	SizeSmall   float64
-	SizeLarge   float64
+	FontName  string
+	SizeSmall float64
+	SizeLarge float64
 }
 
 type SenderInfo struct {

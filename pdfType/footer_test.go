@@ -15,7 +15,7 @@ import (
 )
 
 // footerLineStep is the distance of two footer lines: a 10 pt line plus the footer's line gap.
-const footerLineStep = 10*mmPerPt + din5008a.FontGabReceiver8
+const footerLineStep = 10*mmPerPt + din5008a.FontGapFooter
 
 // footerColumn is the width of a footer column: three columns share the 165 mm body, 5 mm apart.
 const footerColumn = (165 - 2*5) / 3.

@@ -12,7 +12,7 @@ To run the Invoice PDF Creator API, follow these steps:
 
 ## Configuration
 
-All settings (listen address, server timeouts, generation workers and queue size, request body limit, font directory, DIN 5008 debug frames, table header repeated on every page, log level and directory, browser start) are in [config/config.go](config/config.go); [config/types.go](config/types.go) says what each one means.
+All settings (listen address, server timeouts, generation workers and queue size, request body limit, font directory, DIN 5008 debug frames, table header repeated on every page, content text size (10, 11 or 12 pt), log level and directory, browser start) are in [config/config.go](config/config.go); [config/types.go](config/types.go) says what each one means.
 
 ## Endpoints
 
@@ -24,7 +24,7 @@ Once the application is running, send a POST request with one JSON object as bod
 | /delivery-node    | to generate a delivery node    | [template](pdfType/pdfDeliveryNoteTemplate.json) <br/> [example](pdfType/pdfDeliveryNoteExample.json)   |
 | /attachment/table | to generate a table attachment | [template](pdfType/tableAttachmentTemplate.json) <br/> [example](pdfType/tableAttachmentExample.json)   |
 
-The API returns the PDF, or an error message as plain text: 400 for an invalid request (for example an unknown, missing or wrong field) and for a request body that cannot be read, 413 for a body over the limit, 415 for another Content-Type, 500 with the message "the PDF could not be generated" if generation fails (the cause is only logged) and 503 if the server is busy (every worker busy and the queue full). A request with another method than POST is answered 404.
+The API returns the PDF, or an error message as plain text: 400 for an invalid request (for example an unknown, missing or wrong field), for a text too long for its DIN 5008 field (info block, sender or receiver address) and for a request body that cannot be read, 413 for a body over the limit, 415 for another Content-Type, 500 with the message "the PDF could not be generated" if generation fails (the cause is only logged) and 503 if the server is busy (every worker busy and the queue full). A request with another method than POST is answered 404.
 
 ## Customization
 

@@ -45,10 +45,6 @@ func (t *TableAttachment) GeneratePDF() (*fpdf.Fpdf, error) {
 
 	t.logger.Debug().Msg("generate table attachment")
 
-	// the table ends MarginPageNumberY above the page number line printed by din5008a.PageNumberingCustom
-	const pageNumberLineHeight = din5008a.FontSize10 * 25.4 / 72 // font size in pt to mm
-	pageNumberTopY := t.footerStartY - din5008a.MarginPageNumberY - pageNumberLineHeight
-
 	pdfGen, err := generator.NewPDFGenerator(
 		generator.MetaData{
 			FontName:         generator.FontOpenSans,
@@ -57,7 +53,7 @@ func (t *TableAttachment) GeneratePDF() (*fpdf.Fpdf, error) {
 			MarginLeft:       din5008a.BodyStartX,
 			MarginTop:        din5008a.AddressSenderTextStartY,
 			MarginRight:      din5008a.Width - din5008a.BodyStopX,
-			MarginBottom:     din5008a.Height - pageNumberTopY + din5008a.MarginPageNumberY,
+			MarginBottom:     din5008a.PageNumberMarginBottom(t.footerStartY), // the table ends above the page number of PageNumberingCustom
 			Unit:             "mm",
 			DefaultLineWidth: 0.4,
 			DefaultLineColor: generator.Color{R: 162, G: 162, B: 162},
@@ -126,8 +122,6 @@ func (t *TableAttachment) doGenerate() {
 		t.printTable()
 	})
 
-	// the page number is printed below the bottom margin, so it must not trigger an automatic page break
-	t.pdfGen.GetPdf().SetAutoPageBreak(false, t.pdfGen.GetMarginBottom())
 	din5008a.PageNumberingCustom(t.data.PageNumberPrefix, t.pdfGen, t.footerStartY, false)
 }
 
@@ -139,7 +133,7 @@ func (t *TableAttachment) printHeadline() {
 	y = din5008a.HeaderStopY + 5
 	t.pdfGen.SetCursor(x, y)
 	t.pdfGen.PrintLnPdfText(t.data.Headline, "b", "L")
-	t.pdfGen.SetFontSize(din5008a.FontSize10)
+	din5008a.SetContentTextStyle(t.pdfGen)
 	t.pdfGen.NewLine(din5008a.BodyStartX)
 }
 
@@ -147,7 +141,7 @@ func (t *TableAttachment) printTimeInfo() {
 	t.pdfGen.NewLine(din5008a.BodyStartX)
 	t.pdfGen.SetFontSize(din5008a.FontSizeSender8)
 	t.pdfGen.PrintLnPdfText(t.data.TableInfo, "i", "L")
-	t.pdfGen.SetFontSize(din5008a.FontSize10)
+	din5008a.SetContentTextStyle(t.pdfGen)
 }
 
 func (t *TableAttachment) printTable() {

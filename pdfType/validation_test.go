@@ -37,6 +37,16 @@ func assertValidation(t *testing.T, err error, wantMessage string) {
 	}
 }
 
+// customMetaData returns count custom info entries, each with a name and a value.
+func customMetaData(count int) []CustomMetaDatum {
+	data := make([]CustomMetaDatum, count)
+	for n := range data {
+		data[n] = CustomMetaDatum{Name: "Feld:", Value: "Wert"}
+	}
+
+	return data
+}
+
 func TestInvoice_validateData(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -51,12 +61,10 @@ func TestInvoice_validateData(t *testing.T) {
 		{name: "tax rates 0 and 100 are valid", change: func(d *invoiceRequestData) {
 			d.InvoiceBody.InvoicedItems[0].TaxRate, d.InvoiceBody.InvoicedItems[1].TaxRate = 0, 100
 		}},
-		{name: "7 custom meta entries are valid", change: func(d *invoiceRequestData) {
-			d.InvoiceMeta.CustomMetaData = make([]CustomMetaDatum, 7)
-			for n := range d.InvoiceMeta.CustomMetaData {
-				d.InvoiceMeta.CustomMetaData[n] = CustomMetaDatum{Name: "Feld:", Value: "Wert"}
-			}
-		}},
+		{name: "7 custom meta entries are valid", change: func(d *invoiceRequestData) { d.InvoiceMeta.CustomMetaData = customMetaData(7) }},
+		// whether the entries fit the printed info block is checked while printing, not in the request data
+		{name: "8 custom meta entries are valid request data", change: func(d *invoiceRequestData) { d.InvoiceMeta.CustomMetaData = customMetaData(8) }},
+		{name: "custom meta entry with an empty value is valid", change: func(d *invoiceRequestData) { d.InvoiceMeta.CustomMetaData[0].Value = "" }},
 		{name: "sender without name and company", change: func(d *invoiceRequestData) {
 			d.SenderAddress.FullForename, d.SenderAddress.FullSurname, d.SenderAddress.CompanyName = "", "", ""
 		}, wantMessage: "senderAddress needs a fullForename, fullSurname or companyName"},
@@ -65,12 +73,6 @@ func TestInvoice_validateData(t *testing.T) {
 		{name: "receiver without city", change: func(d *invoiceRequestData) { d.ReceiverAddress.Address.CityName = "" }, wantMessage: "receiverAddress.address.cityName must not be empty"},
 		{name: "no invoice number", change: func(d *invoiceRequestData) { d.InvoiceMeta.InvoiceNumber = "" }, wantMessage: "invoiceMeta.invoiceNumber must not be empty"},
 		{name: "no invoice date", change: func(d *invoiceRequestData) { d.InvoiceMeta.InvoiceDate = "" }, wantMessage: "invoiceMeta.invoiceDate must not be empty"},
-		{name: "8 custom meta entries", change: func(d *invoiceRequestData) {
-			d.InvoiceMeta.CustomMetaData = make([]CustomMetaDatum, 8)
-			for n := range d.InvoiceMeta.CustomMetaData {
-				d.InvoiceMeta.CustomMetaData[n] = CustomMetaDatum{Name: "Feld:", Value: "Wert"}
-			}
-		}, wantMessage: "invoiceMeta.customMetaData has 8 entries, the DIN 5008 info block fits at most 7"},
 		{name: "custom meta entry without name", change: func(d *invoiceRequestData) { d.InvoiceMeta.CustomMetaData[0].Name = "" }, wantMessage: "invoiceMeta.customMetaData[0].name must not be empty"},
 		{name: "no items", change: func(d *invoiceRequestData) { d.InvoiceBody.InvoicedItems = nil }, wantMessage: "invoiceBody.invoicedItems must contain at least one item"},
 		{name: "item without description", change: func(d *invoiceRequestData) { d.InvoiceBody.InvoicedItems[1].Description = "" }, wantMessage: "invoiceBody.invoicedItems[1].description must not be empty"},

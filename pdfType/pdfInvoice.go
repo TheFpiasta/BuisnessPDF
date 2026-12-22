@@ -22,8 +22,8 @@ type Invoice struct {
 }
 
 type invoiceRequestData struct {
-	SenderAddress   din5008a.FullAdresse `json:"senderAddress"`
-	ReceiverAddress din5008a.FullAdresse `json:"receiverAddress"`
+	SenderAddress   din5008a.FullAddress `json:"senderAddress"`
+	ReceiverAddress din5008a.FullAddress `json:"receiverAddress"`
 	SenderInfo      SenderInfo           `json:"senderInfo"`
 	InvoiceMeta     struct {
 		InvoiceNumber  string            `json:"invoiceNumber"`
@@ -59,10 +59,9 @@ func NewInvoice(logger *zerolog.Logger) *Invoice {
 		data: invoiceRequestData{},
 		meta: PdfMeta{
 			Font: pdfFont{
-				FontName:    "openSans",
-				SizeDefault: din5008a.FontSize10,
-				SizeSmall:   din5008a.FontSizeSender8,
-				SizeLarge:   din5008a.FontSize10 + 5,
+				FontName:  "openSans",
+				SizeSmall: din5008a.FontSizeSender8,
+				SizeLarge: din5008a.FontSize10 + 5,
 			},
 		},
 		logger: logger,
@@ -72,9 +71,6 @@ func NewInvoice(logger *zerolog.Logger) *Invoice {
 func (i *Invoice) SetDataFromRequest(request *http.Request) (err error) {
 	return readRequest(request, i.logger, "invoice", &i.data, i.validateData)
 }
-
-// maxCustomMetaData is the number of custom info lines that fit into the DIN 5008 info block next to its 3 fixed lines.
-const maxCustomMetaData = 7
 
 func (i *Invoice) validateData() (err error) {
 	if err := validateAddress("senderAddress", i.data.SenderAddress); err != nil {
@@ -90,9 +86,6 @@ func (i *Invoice) validateData() (err error) {
 	}
 	if meta.InvoiceDate == "" {
 		return errors.New("invoiceMeta.invoiceDate must not be empty")
-	}
-	if len(meta.CustomMetaData) > maxCustomMetaData {
-		return fmt.Errorf("invoiceMeta.customMetaData has %d entries, the DIN 5008 info block fits at most %d", len(meta.CustomMetaData), maxCustomMetaData)
 	}
 	for n, datum := range meta.CustomMetaData {
 		if datum.Name == "" {
@@ -126,7 +119,7 @@ func (i *Invoice) GeneratePDF() (*fpdf.Fpdf, error) {
 		generator.MetaData{
 			FontName:         generator.FontOpenSans,
 			FontGapY:         1.3,
-			FontSize:         i.meta.Font.SizeDefault,
+			FontSize:         din5008a.FontSize10,
 			MarginLeft:       din5008a.BodyStartX,
 			MarginTop:        din5008a.AddressSenderTextStartY,
 			MarginRight:      din5008a.Width - din5008a.BodyStopX,
@@ -158,7 +151,7 @@ func (i *Invoice) GeneratePDF() (*fpdf.Fpdf, error) {
 	i.doGeneratePdf()
 
 	if err := pdfGen.GetError(); err != nil {
-		return nil, fmt.Errorf("generate invoice PDF: %w", err)
+		return nil, generationError("invoice", err)
 	}
 
 	return pdfGen.GetPdf(), nil
@@ -190,8 +183,7 @@ func (i *Invoice) printHeadlineAndOpeningText() {
 	i.pdfGen.PrintLnPdfText(i.data.InvoiceBody.HeadlineText+" "+i.data.InvoiceMeta.InvoiceNumber, "b", "L")
 
 	//opening
-	i.pdfGen.SetFontSize(din5008a.FontSize10)
-	i.pdfGen.SetFontGapY(din5008a.FontGab10)
+	din5008a.SetContentTextStyle(i.pdfGen)
 	i.pdfGen.NewLine(din5008a.BodyStartX)
 	i.pdfGen.PrintLnPdfText(i.data.InvoiceBody.OpeningText, "", "L")
 }
@@ -266,7 +258,7 @@ func (i *Invoice) printInvoiceTable() {
 	i.pdfGen.NewLine(din5008a.BodyStartX)
 	i.pdfGen.SetFontSize(i.meta.Font.SizeSmall)
 	i.pdfGen.PrintLnPdfText(i.data.InvoiceBody.ServiceTimeText, "i", "L")
-	i.pdfGen.SetFontSize(i.meta.Font.SizeDefault)
+	din5008a.SetContentTextStyle(i.pdfGen)
 
 	i.pdfGen.PrintTableHeader(headerCells, columnWidth, cellAlign)
 	i.pdfGen.PrintTableBody(invoicedItems, columnWidth, cellAlign, headerCells...)
@@ -274,7 +266,7 @@ func (i *Invoice) printInvoiceTable() {
 }
 
 func (i *Invoice) printClosingText() {
-	i.pdfGen.SetFontSize(i.meta.Font.SizeDefault)
+	din5008a.SetContentTextStyle(i.pdfGen)
 	i.pdfGen.NewLine(din5008a.BodyStartX)
 	i.pdfGen.NewLine(din5008a.BodyStartX)
 	i.pdfGen.NewLine(din5008a.BodyStartX)
