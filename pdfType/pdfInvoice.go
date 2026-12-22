@@ -19,6 +19,7 @@ type Invoice struct {
 	logger       *zerolog.Logger
 	pdfGen       *generator.PDFGenerator
 	footerStartY float64
+	logoName     string // the image name of the registered logo, empty without one
 }
 
 type invoiceRequestData struct {
@@ -77,6 +78,9 @@ func (i *Invoice) validateData() (err error) {
 		return err
 	}
 	if err := validateAddress("receiverAddress", i.data.ReceiverAddress); err != nil {
+		return err
+	}
+	if err := validateLogo(i.data.SenderInfo); err != nil {
 		return err
 	}
 
@@ -146,6 +150,9 @@ func (i *Invoice) GeneratePDF() (*fpdf.Fpdf, error) {
 	}
 
 	i.pdfGen = pdfGen
+	if i.data.SenderInfo.MimeLogoUrl != "" {
+		i.logoName = din5008a.RegisterLogo(i.pdfGen, i.data.SenderInfo.MimeLogoUrl)
+	}
 	i.pdfGen.NewPage()
 
 	i.doGeneratePdf()
@@ -334,7 +341,7 @@ func (i *Invoice) printFooterContent(maxFooterHeight float64) (footerStartY floa
 }
 
 func (i *Invoice) printHeader() {
-	if i.data.SenderInfo.MimeLogoUrl != "" {
-		din5008a.MimeImageHeader(i.pdfGen, i.data.SenderInfo.MimeLogoUrl)
+	if i.logoName != "" {
+		din5008a.MimeImageHeader(i.pdfGen, i.logoName, i.data.SenderInfo.MimeLogoScale)
 	}
 }

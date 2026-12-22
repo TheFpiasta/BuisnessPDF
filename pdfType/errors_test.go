@@ -207,8 +207,9 @@ func TestGeneratePDF_generationErrorNamesDocumentAndCause(t *testing.T) {
 		wantPrefix string
 		wantURLErr bool
 	}{
-		{name: "invoice with unparsable logo URL", document: invoice, wantPrefix: "generate invoice PDF: MimeImageHeader: parse logo URL: ", wantURLErr: true},
-		{name: "delivery note with unparsable logo URL", document: deliveryNote, wantPrefix: "generate delivery note PDF: MimeImageHeader: parse logo URL: ", wantURLErr: true},
+		// validateData rejects such a URL; data that bypasses it is a fault of the server
+		{name: "invoice with unparsable logo URL", document: invoice, wantPrefix: "generate invoice PDF: RegisterLogo: parse logo URL: ", wantURLErr: true},
+		{name: "delivery note with unparsable logo URL", document: deliveryNote, wantPrefix: "generate delivery note PDF: RegisterLogo: parse logo URL: ", wantURLErr: true},
 		{name: "table attachment with header shorter than columns", document: table, wantPrefix: "generate table attachment PDF: PrintTableHeader: cells has 2 entries, but columnWidth has 3"},
 	}
 

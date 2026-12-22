@@ -1,6 +1,7 @@
 package pdfHandler
 
 import (
+	"SimpleInvoice/config"
 	"SimpleInvoice/pdfType"
 	"bytes"
 	"context"
@@ -99,8 +100,8 @@ func (failingBody) Read([]byte) (int, error) { return 0, errors.New("connection 
 const generationFailed = "the PDF could not be generated\n"
 
 func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNeeds(t *testing.T) {
-	invoiceWithBrokenLogo := readExample(t, "pdfType/pdfInvoiceExample.json")
-	invoiceWithBrokenLogo["senderInfo"].(map[string]any)["mimeLogoUrl"] = "http://[::1"
+	invoiceWithIPLogo := readExample(t, "pdfType/pdfInvoiceExample.json")
+	invoiceWithIPLogo["senderInfo"].(map[string]any)["mimeLogoUrl"] = "http://169.254.169.254/latest/meta-data"
 	tooLongNumber := strings.Repeat("W", 40)
 	invoiceWithTooLongNumber := readExample(t, "pdfType/pdfInvoiceExample.json")
 	invoiceWithTooLongNumber["senderInfo"].(map[string]any)["mimeLogoUrl"] = ""
@@ -163,15 +164,15 @@ func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNe
 			wantLog:    "POST /attachment/table: open /srv/app/state.json: permission denied",
 		},
 		{
-			name: "invoice generation fails and is answered without its cause",
+			name: "invoice logo URL with an IP address is answered with the broken rule",
 			handler: func(t *testing.T) (http.HandlerFunc, *bytes.Buffer) {
 				return testHandler(t, newTestQueue(t, 1, 1), pdfType.NewInvoice)
 			},
 			path:       "/invoice",
-			body:       bytes.NewReader(toJSON(t, invoiceWithBrokenLogo)),
-			wantStatus: http.StatusInternalServerError,
-			wantBody:   generationFailed,
-			wantLog:    "POST /invoice: generate invoice PDF: MimeImageHeader: parse logo URL: ",
+			body:       bytes.NewReader(toJSON(t, invoiceWithIPLogo)),
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "senderInfo.mimeLogoUrl must be a public URL with a domain name, like https://example.com/logo.png\n",
+			wantLog:    "POST /invoice: validate invoice request: senderInfo.mimeLogoUrl must be a public URL with a domain name",
 		},
 		{
 			name: "invoice text too long for its DIN 5008 field is answered with what is too long",
@@ -204,6 +205,124 @@ func TestExecuteHandler_errorLogNamesRouteAndCauseAndResponseOnlyWhatTheClientNe
 			}
 			if !strings.Contains(output.String(), tt.wantLog) {
 				t.Errorf("log output does not contain %q: %s", tt.wantLog, output.String())
+			}
+		})
+	}
+}
+
+// logoHost is the host of the logo URL whose fetch interceptLogo answers inside the process.
+const logoHost = "logo.test"
+
+// interceptLogo answers every request to logoHost inside the process with respond, for the duration of the test,
+// and returns the URL of the logo; every other request goes through the transport as before.
+func interceptLogo(t *testing.T, respond func(request *http.Request) (*http.Response, error)) string {
+	t.Helper()
+
+	previous := http.DefaultTransport
+	http.DefaultTransport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Hostname() == logoHost {
+			return respond(request)
+		}
+		return previous.RoundTrip(request)
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
+
+	return "https://" + logoHost + "/logo.png"
+}
+
+// roundTripFunc is an http.RoundTripper that answers every request with its function.
+type roundTripFunc func(request *http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// logoResponse returns the response to request with status, Content-Type contentType and body.
+func logoResponse(request *http.Request, status int, contentType string, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:     http.Header{"Content-Type": {contentType}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    request,
+	}
+}
+
+func TestExecuteHandler_logoThatCannotBeUsedIsAnsweredInItsGroupWithTheCauseOnlyInTheLog(t *testing.T) {
+	tests := []struct {
+		name       string
+		respond    func(request *http.Request) (*http.Response, error)
+		wantStatus int
+		wantBody   string
+		wantLog    string
+	}{
+		{
+			name: "logo host answers 404",
+			respond: func(request *http.Request) (*http.Response, error) {
+				return logoResponse(request, http.StatusNotFound, "text/html", "not found"), nil
+			},
+			wantStatus: http.StatusBadGateway,
+			wantBody:   "senderInfo.mimeLogoUrl: the logo could not be loaded\n",
+			wantLog:    `POST /invoice: generate invoice PDF: senderInfo.mimeLogoUrl: the logo could not be loaded: RegisterMimeImageToPdf: image https://logo.test/logo.png could not be loaded: host answered "404 Not Found"`,
+		},
+		{
+			name: "logo host is unreachable",
+			respond: func(request *http.Request) (*http.Response, error) {
+				return nil, errors.New("dial tcp: lookup logo.test: no such host")
+			},
+			wantStatus: http.StatusBadGateway,
+			wantBody:   "senderInfo.mimeLogoUrl: the logo could not be loaded\n",
+			wantLog:    "RegisterMimeImageToPdf: image https://logo.test/logo.png could not be loaded: Get \"https://logo.test/logo.png\": dial tcp: lookup logo.test: no such host",
+		},
+		{
+			name: "logo host does not answer in time",
+			respond: func(request *http.Request) (*http.Response, error) {
+				<-request.Context().Done()
+				return nil, request.Context().Err()
+			},
+			wantStatus: http.StatusGatewayTimeout,
+			wantBody:   "senderInfo.mimeLogoUrl: the logo could not be loaded\n",
+			wantLog:    "RegisterMimeImageToPdf: image https://logo.test/logo.png timed out: ",
+		},
+		{
+			name: "logo is HTML",
+			respond: func(request *http.Request) (*http.Response, error) {
+				return logoResponse(request, http.StatusOK, "text/html; charset=utf-8", "<html></html>"), nil
+			},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantBody:   "senderInfo.mimeLogoUrl: the logo is not a supported image\n",
+			wantLog:    `RegisterMimeImageToPdf: image https://logo.test/logo.png is not a supported image: Content-Type "text/html; charset=utf-8" is none of image/jpeg, image/png and image/gif`,
+		},
+		{
+			name: "logo is no readable PNG",
+			respond: func(request *http.Request) (*http.Response, error) {
+				return logoResponse(request, http.StatusOK, "image/png", "no PNG"), nil
+			},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantBody:   "senderInfo.mimeLogoUrl: the logo is not a supported image\n",
+			wantLog:    "RegisterMimeImageToPdf: image https://logo.test/logo.png is not a supported image: ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			previous := config.Logo.DownloadTimeout
+			config.Logo.DownloadTimeout = 200 * time.Millisecond
+			t.Cleanup(func() { config.Logo.DownloadTimeout = previous })
+			invoice := readExample(t, "pdfType/pdfInvoiceExample.json")
+			invoice["senderInfo"].(map[string]any)["mimeLogoUrl"] = interceptLogo(t, tt.respond)
+			handler, output := testHandler(t, newTestQueue(t, 1, 1), pdfType.NewInvoice)
+
+			recorder := httptest.NewRecorder()
+			handler(recorder, httptest.NewRequest(http.MethodPost, "/invoice", bytes.NewReader(toJSON(t, invoice))))
+
+			if recorder.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", recorder.Code, tt.wantStatus)
+			}
+			if body := recorder.Body.String(); body != tt.wantBody {
+				t.Errorf("response body = %q, want %q", body, tt.wantBody)
+			}
+			// the log is JSON, which writes a quote in a message as \"
+			if log := strings.ReplaceAll(output.String(), `\"`, `"`); !strings.Contains(log, tt.wantLog) {
+				t.Errorf("log output does not contain %q: %s", tt.wantLog, log)
 			}
 		})
 	}

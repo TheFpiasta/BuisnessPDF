@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -268,21 +269,37 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &output
 }
 
-// localLogoURL serves a small PNG for the duration of the test and returns its URL.
+// roundTripFunc is an http.RoundTripper that answers every request with its function.
+type roundTripFunc func(request *http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// localLogoURL returns the URL of a small PNG logo whose fetch is answered inside the process for the duration of the test,
+// so no request leaves the app; every other request goes through the transport as before.
 func localLogoURL(t *testing.T) string {
 	t.Helper()
 
+	const logoHost = "logo.test"
 	var pngBytes bytes.Buffer
 	if err := png.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 40, 20))); err != nil {
 		t.Fatalf("encode test logo: %v", err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write(pngBytes.Bytes())
-	}))
-	t.Cleanup(server.Close)
+	previous := http.DefaultTransport
+	http.DefaultTransport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Hostname() != logoHost {
+			return previous.RoundTrip(request)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": {"image/png"}},
+			Body:       io.NopCloser(bytes.NewReader(pngBytes.Bytes())),
+			Request:    request,
+		}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
 
-	return server.URL + "/logo.png"
+	return "https://" + logoHost + "/logo.png"
 }
 
 // withLogo sets the logo URL of an invoice or delivery note request body.

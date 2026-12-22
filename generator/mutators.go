@@ -162,12 +162,20 @@ func (core *PDFGenerator) SetUnsafeCursor(x float64, y float64) {
 	core.pdf.SetXY(x, y)
 }
 
+// GetRegisteredImageExtent returns the width and height of the registered image imageNameStr (see RegisterMimeImageToPdf),
+// in the unit of measure specified in NewPDFGenerator(). An image that is not registered sets an error and returns 0, 0.
 func (core *PDFGenerator) GetRegisteredImageExtent(imageNameStr string) (w float64, h float64) {
+	if !core.ImageIsRegistered(imageNameStr) {
+		core.pdf.SetError(fmt.Errorf("GetRegisteredImageExtent: image %s is not registered", imageNameStr))
+		return 0, 0
+	}
+
 	return core.pdf.GetImageInfo(imageNameStr).Extent()
 }
 
+// ImageIsRegistered reports whether the PDF holds the image imageNameStr (see RegisterMimeImageToPdf).
 func (core *PDFGenerator) ImageIsRegistered(imageNameStr string) bool {
-	return core.registeredImageTypes[imageNameStr] != ""
+	return core.pdf.GetImageInfo(imageNameStr) != nil
 }
 
 // GetCurrentPageNumber returns the number of the page the generator prints on, counted from 1.

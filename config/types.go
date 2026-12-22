@@ -49,6 +49,14 @@ type pdf struct {
 	ContentTextSize float64
 }
 
+// logo holds the limits of the logo download of a letter.
+type logo struct {
+	// DownloadTimeout is the time the logo host has to send the whole logo; a logo that takes longer is answered 504.
+	DownloadTimeout time.Duration
+	// MaxBytes is the largest logo in bytes; a larger logo is answered 422.
+	MaxBytes int64
+}
+
 // logging holds the settings of the log.
 type logging struct {
 	// Level is the lowest level that is logged: -1 trace, 0 debug, 1 info, 2 warn, 3 error, 4 fatal, 5 panic.

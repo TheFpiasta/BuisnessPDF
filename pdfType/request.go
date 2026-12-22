@@ -13,7 +13,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// RequestError is an error in the request a client sent. Status is the HTTP status code to answer it with,
+// RequestError is an error in the request a client sent, or in the logo its URL names. Status is the HTTP status code to answer it with,
 // ClientMessage is the whole text the client gets. Err is the cause, if there is one; it only goes to the log.
 type RequestError struct {
 	Status        int

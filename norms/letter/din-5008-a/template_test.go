@@ -7,7 +7,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -724,15 +728,170 @@ func TestShowDebugFrame_drawsEveryDINFieldAsAFrame(t *testing.T) {
 	}
 }
 
-func TestMimeImageHeader_invalidURLNamesStepAndWrapsParseError(t *testing.T) {
+func TestRegisterLogo_invalidURLNamesStepAndWrapsParseError(t *testing.T) {
 	pdfGen := testGenerator(t)
 
-	MimeImageHeader(pdfGen, "http://[::1")
+	name := RegisterLogo(pdfGen, "http://[::1")
 
+	if name != "" {
+		t.Errorf("RegisterLogo() = %q, want no name", name)
+	}
 	err := pdfGen.GetError()
-	assertMessage(t, err, "MimeImageHeader: parse logo URL", "http://[::1")
+	assertMessage(t, err, "RegisterLogo: parse logo URL", "http://[::1")
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {
 		t.Errorf("error %q does not wrap the *url.Error of url.Parse", err)
 	}
+}
+
+// logoServer serves a PNG of width x height pixels with status and Content-Type contentType for the duration of the test,
+// or body in place of the PNG when it is not nil, and returns its URL.
+func logoServer(t *testing.T, status int, contentType string, width int, height int, body []byte) string {
+	t.Helper()
+
+	if body == nil {
+		var encoded bytes.Buffer
+		if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
+			t.Fatalf("encode test logo: %v", err)
+		}
+		body = encoded.Bytes()
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+
+	return server.URL + "/logo.png"
+}
+
+// placedImage is an image placed on a page: its left and top edge and its width and height, in mm from the top left page corner.
+type placedImage struct {
+	x, top, width, height float64
+}
+
+// imageOperator matches the placement the PDF library writes for an image: "q <width> 0 0 <height> <x> <y> cm /I<name> Do Q",
+// in pt from the bottom left corner.
+var imageOperator = regexp.MustCompile(`q ([\d.]+) 0 0 ([\d.]+) (-?[\d.]+) (-?[\d.]+) cm /I\w+ Do Q`)
+
+// placedImages closes the document, renders it uncompressed and returns the images it places.
+func placedImages(t *testing.T, pdfGen *generator.PDFGenerator) []placedImage {
+	t.Helper()
+
+	pdfGen.GetPdf().SetCompression(false)
+	var output bytes.Buffer
+	if err := pdfGen.GetPdf().Output(&output); err != nil {
+		t.Fatalf("render PDF: %v", err)
+	}
+
+	var images []placedImage
+	for _, match := range imageOperator.FindAllStringSubmatch(output.String(), -1) {
+		var value [4]float64
+		for i := range value {
+			value[i], _ = strconv.ParseFloat(match[i+1], 64)
+		}
+		width, height := value[0]*mmPerPt, value[1]*mmPerPt
+		images = append(images, placedImage{x: value[2] * mmPerPt, top: Height - value[3]*mmPerPt - height, width: width, height: height})
+	}
+
+	return images
+}
+
+func TestRegisterLogo_logoThatCannotBeLoadedOrReadIsAnImageErrorAndTheHeaderPlacesNothing(t *testing.T) {
+	tests := []struct {
+		name       string
+		logoURL    func(t *testing.T) string
+		wantReason generator.ImageErrorReason
+	}{
+		{name: "unreachable host", logoURL: func(t *testing.T) string {
+			server := httptest.NewServer(http.NotFoundHandler())
+			server.Close()
+			return server.URL + "/logo.png"
+		}, wantReason: generator.ImageNotLoaded},
+		{name: "404", logoURL: func(t *testing.T) string { return logoServer(t, http.StatusNotFound, "image/png", 40, 20, nil) }, wantReason: generator.ImageNotLoaded},
+		{name: "wrong Content-Type", logoURL: func(t *testing.T) string {
+			return logoServer(t, http.StatusOK, "text/html", 0, 0, []byte("<html></html>"))
+		}, wantReason: generator.ImageNotSupported},
+		{name: "undecodable image", logoURL: func(t *testing.T) string { return logoServer(t, http.StatusOK, "image/png", 0, 0, []byte("no PNG")) }, wantReason: generator.ImageNotSupported},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pdfGen := letterGenerator(t)
+
+			name := RegisterLogo(pdfGen, tt.logoURL(t))
+			MimeImageHeader(pdfGen, name, 0) // a header of a later page must not fail on the missing logo
+
+			var imageError *generator.ImageError
+			if err := pdfGen.GetError(); !errors.As(err, &imageError) || imageError.Reason != tt.wantReason {
+				t.Fatalf("error = %v, want an *ImageError with reason %d", err, tt.wantReason)
+			}
+			pdfGen.GetPdf().ClearError() // the PDF library renders no document with an error
+			if images := placedImages(t, pdfGen); len(images) != 0 {
+				t.Errorf("placed %+v, want no logo", images)
+			}
+		})
+	}
+}
+
+func TestMimeImageHeader_logoFitsTheLetterheadAndFollowsTheLogoScale(t *testing.T) {
+	// the letterhead box: 5 mm below the page top, at most 22 mm high, right-aligned at 200 mm and at most 190 mm wide;
+	// the library reads an image without resolution information at 72 dpi, so one pixel is one pt
+	tests := []struct {
+		name          string
+		width, height int // the logo in pixels
+		logoScale     float64
+		want          placedImage
+	}{
+		{name: "a 2:1 logo takes the full height", width: 40, height: 20, logoScale: 0, want: placedImage{x: 156, top: 5, width: 44, height: 22}},
+		{name: "logo scale 1 is the full size", width: 40, height: 20, logoScale: 1, want: placedImage{x: 156, top: 5, width: 44, height: 22}},
+		{name: "logo scale 0.5 halves it", width: 40, height: 20, logoScale: 0.5, want: placedImage{x: 178, top: 5, width: 22, height: 11}},
+		{name: "a tall logo takes the full height", width: 10, height: 100, logoScale: 0, want: placedImage{x: 197.8, top: 5, width: 2.2, height: 22}},
+		{name: "a 20:1 logo takes the full width", width: 2000, height: 100, logoScale: 0, want: placedImage{x: 10, top: 5, width: 190, height: 9.5}},
+		{name: "a 20:1 logo at logo scale 0.5 takes half the width", width: 2000, height: 100, logoScale: 0.5, want: placedImage{x: 105, top: 5, width: 95, height: 4.75}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pdfGen := letterGenerator(t)
+			name := RegisterLogo(pdfGen, logoServer(t, http.StatusOK, "image/png", tt.width, tt.height, nil))
+
+			MimeImageHeader(pdfGen, name, tt.logoScale)
+
+			if err := pdfGen.GetError(); err != nil {
+				t.Fatalf("MimeImageHeader() error = %v", err)
+			}
+			images := placedImages(t, pdfGen)
+			if len(images) != 1 {
+				t.Fatalf("placed %+v, want one logo", images)
+			}
+			const tolerance = 0.01 // the library writes positions rounded to 0.01 pt
+			got := images[0]
+			if math.Abs(got.x-tt.want.x) > tolerance || math.Abs(got.top-tt.want.top) > tolerance || math.Abs(got.width-tt.want.width) > tolerance || math.Abs(got.height-tt.want.height) > tolerance {
+				t.Errorf("logo at %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMimeImageHeader_logoScaleOutsideZeroToOneIsAnErrorNamingIt(t *testing.T) {
+	for _, logoScale := range []float64{-0.5, 1.01, 2, math.NaN()} {
+		t.Run(fmt.Sprint(logoScale), func(t *testing.T) {
+			pdfGen := letterGenerator(t)
+			name := RegisterLogo(pdfGen, logoServer(t, http.StatusOK, "image/png", 40, 20, nil))
+
+			MimeImageHeader(pdfGen, name, logoScale)
+
+			assertMessage(t, pdfGen.GetError(), "MimeImageHeader", "logoScale", fmt.Sprintf("got %g", logoScale))
+		})
+	}
+}
+
+func TestMimeImageHeader_logoThatIsNotRegisteredIsAnErrorNamingIt(t *testing.T) {
+	pdfGen := letterGenerator(t)
+
+	MimeImageHeader(pdfGen, "https://cdn.example.com/logo.png", 0)
+
+	assertMessage(t, pdfGen.GetError(), "https://cdn.example.com/logo.png", "not registered")
 }

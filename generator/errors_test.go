@@ -1,16 +1,24 @@
 package generator
 
 import (
+	"SimpleInvoice/config"
 	"bytes"
 	"errors"
+	"fmt"
 	"image"
+	"image/gif"
+	"image/jpeg"
 	"image/png"
+	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // assertMessage fails when err is nil or its message misses one of the wanted parts.
@@ -240,36 +248,340 @@ func TestStrictErrorHandling_methodsChangeNothingOnceAnErrorIsSet(t *testing.T) 
 	})
 }
 
-func TestRegisterMimeImageToPdf_errors(t *testing.T) {
-	t.Run("download fails: wraps the HTTP client error", func(t *testing.T) {
+// pngImage returns a PNG of width x height pixels.
+func pngImage(t *testing.T, width int, height int) []byte {
+	t.Helper()
+
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
+		t.Fatalf("encode test PNG: %v", err)
+	}
+
+	return encoded.Bytes()
+}
+
+// imageServer serves handler for the duration of the test and returns the URL of its image.
+func imageServer(t *testing.T, handler http.HandlerFunc) *url.URL {
+	t.Helper()
+
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	imageURL, _ := url.Parse(server.URL + "/logo.png")
+
+	return imageURL
+}
+
+// serving returns a handler that answers with status, the Content-Type contentType (none when it is empty) and body.
+func serving(status int, contentType string, body []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if contentType == "" {
+			w.Header()["Content-Type"] = nil // no Content-Type, also not a sniffed one
+		} else {
+			w.Header().Set("Content-Type", contentType)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}
+}
+
+// setLogoLimits sets the logo download timeout and maximum size for the duration of the test.
+func setLogoLimits(t *testing.T, timeout time.Duration, maxBytes int64) {
+	t.Helper()
+
+	previous := config.Logo
+	config.Logo.DownloadTimeout, config.Logo.MaxBytes = timeout, maxBytes
+	t.Cleanup(func() { config.Logo = previous })
+}
+
+// assertImageNotRegistered fails when RegisterMimeImageToPdf returned a name, when the image counts as registered,
+// or when the error is not an *ImageError for imageURL with reason want whose message names the function and contains causePart.
+func assertImageNotRegistered(t *testing.T, core *PDFGenerator, name string, imageURL *url.URL, want ImageErrorReason, causePart string) {
+	t.Helper()
+
+	if name != "" {
+		t.Errorf("RegisterMimeImageToPdf() = %q, want no name for an image that is not registered", name)
+	}
+	if core.ImageIsRegistered(imageURL.String()) {
+		t.Errorf("ImageIsRegistered(%q) = true for an image that failed", imageURL)
+	}
+	err := core.GetError()
+	assertMessage(t, err, "RegisterMimeImageToPdf", imageURL.String(), causePart)
+	var imageError *ImageError
+	if !errors.As(err, &imageError) {
+		t.Fatalf("error %v is no *ImageError", err)
+	}
+	if imageError.Reason != want || imageError.URL != imageURL.String() {
+		t.Errorf("ImageError reason %d for %q, want reason %d for %q", imageError.Reason, imageError.URL, want, imageURL)
+	}
+}
+
+func TestRegisterMimeImageToPdf_failedDownloadIsAnImageErrorAndRegistersNothing(t *testing.T) {
+	validPNG := pngImage(t, 2, 2)
+
+	tests := []struct {
+		name       string
+		handler    http.HandlerFunc
+		wantReason ImageErrorReason
+		causePart  string // a part of the cause the log gets
+	}{
+		{name: "404 with a valid image is not loaded", handler: serving(http.StatusNotFound, "image/png", validPNG), wantReason: ImageNotLoaded, causePart: "404"},
+		{name: "500 is not loaded", handler: serving(http.StatusInternalServerError, "image/png", validPNG), wantReason: ImageNotLoaded, causePart: "500"},
+		{name: "redirect without a target is not loaded", handler: serving(http.StatusFound, "image/png", validPNG), wantReason: ImageNotLoaded, causePart: "302"},
+		{name: "no Content-Type is not supported", handler: serving(http.StatusOK, "", validPNG), wantReason: ImageNotSupported, causePart: "Content-Type"},
+		{name: "204 without body and Content-Type is not supported", handler: serving(http.StatusNoContent, "", nil), wantReason: ImageNotSupported, causePart: "Content-Type"},
+		{name: "HTML is not supported", handler: serving(http.StatusOK, "text/html; charset=utf-8", []byte("<html></html>")), wantReason: ImageNotSupported, causePart: `"text/html; charset=utf-8"`},
+		{name: "SVG is not supported", handler: serving(http.StatusOK, "image/svg+xml", []byte("<svg/>")), wantReason: ImageNotSupported, causePart: `"image/svg+xml"`},
+		{name: "image/png that is no PNG is not supported", handler: serving(http.StatusOK, "image/png", []byte("<html></html>")), wantReason: ImageNotSupported, causePart: "PNG"},
+		{name: "image/jpeg holding a PNG is not supported", handler: serving(http.StatusOK, "image/jpeg", validPNG), wantReason: ImageNotSupported, causePart: "JPEG"},
+		{name: "empty image/gif is not supported", handler: serving(http.StatusOK, "image/gif", nil), wantReason: ImageNotSupported, causePart: "EOF"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			imageURL := imageServer(t, tt.handler)
+			core := testGenerator(t)
+
+			name := core.RegisterMimeImageToPdf(imageURL)
+
+			assertImageNotRegistered(t, core, name, imageURL, tt.wantReason, tt.causePart)
+		})
+	}
+
+	t.Run("unreachable host is not loaded and keeps the HTTP client error", func(t *testing.T) {
 		server := httptest.NewServer(http.NotFoundHandler())
 		imageURL, _ := url.Parse(server.URL + "/logo.png")
 		server.Close()
 		core := testGenerator(t)
 
-		core.RegisterMimeImageToPdf(imageURL)
+		name := core.RegisterMimeImageToPdf(imageURL)
 
-		err := core.GetError()
-		assertMessage(t, err, "RegisterMimeImageToPdf: download image", imageURL.String())
+		assertImageNotRegistered(t, core, name, imageURL, ImageNotLoaded, "connection refused")
 		var urlErr *url.Error
-		if !errors.As(err, &urlErr) {
-			t.Errorf("error %q does not wrap the *url.Error of the HTTP client", err)
+		if !errors.As(core.GetError(), &urlErr) {
+			t.Errorf("error %q does not wrap the *url.Error of the HTTP client", core.GetError())
+		}
+	})
+}
+
+func TestRegisterMimeImageToPdf_hostSlowerThanTheDownloadTimeoutTimesOut(t *testing.T) {
+	validPNG := pngImage(t, 2, 2)
+	tests := []struct {
+		name    string
+		handler func(released <-chan struct{}) http.HandlerFunc
+	}{
+		{name: "no answer", handler: func(released <-chan struct{}) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) { <-released }
+		}},
+		{name: "headers, then the body stalls", handler: func(released <-chan struct{}) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "image/png")
+				w.Header().Set("Content-Length", strconv.Itoa(len(validPNG)))
+				_, _ = w.Write(validPNG[:10])
+				w.(http.Flusher).Flush()
+				<-released
+			}
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const timeout = 200 * time.Millisecond
+			setLogoLimits(t, timeout, config.Logo.MaxBytes)
+			released := make(chan struct{})
+			imageURL := imageServer(t, tt.handler(released))
+			t.Cleanup(func() { close(released) }) // runs before the server closes, which waits for its handlers
+			core := testGenerator(t)
+
+			start := time.Now()
+			name := core.RegisterMimeImageToPdf(imageURL)
+
+			if elapsed := time.Since(start); elapsed > 10*timeout {
+				t.Errorf("RegisterMimeImageToPdf() returned after %v, want about the timeout of %v", elapsed, timeout)
+			}
+			assertImageNotRegistered(t, core, name, imageURL, ImageTimedOut, "Client.Timeout")
+		})
+	}
+}
+
+func TestRegisterMimeImageToPdf_imageOverTheSizeLimitIsNotSupported(t *testing.T) {
+	validPNG := pngImage(t, 2, 2)
+	size := int64(len(validPNG))
+
+	t.Run("exactly the limit is registered", func(t *testing.T) {
+		setLogoLimits(t, config.Logo.DownloadTimeout, size)
+		imageURL := imageServer(t, serving(http.StatusOK, "image/png", validPNG))
+		core := testGenerator(t)
+
+		name := core.RegisterMimeImageToPdf(imageURL)
+
+		if err := core.GetError(); err != nil || name != imageURL.String() || !core.ImageIsRegistered(name) {
+			t.Errorf("RegisterMimeImageToPdf() = %q with error %v, want %q registered", name, err, imageURL)
 		}
 	})
 
-	t.Run("unsupported Content-Type: names image and Content-Type", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write([]byte("<html></html>"))
-		}))
-		defer server.Close()
-		imageURL, _ := url.Parse(server.URL + "/logo")
+	t.Run("one byte over the limit is not supported", func(t *testing.T) {
+		setLogoLimits(t, config.Logo.DownloadTimeout, size-1)
+		imageURL := imageServer(t, serving(http.StatusOK, "image/png", validPNG))
 		core := testGenerator(t)
 
-		core.RegisterMimeImageToPdf(imageURL)
+		name := core.RegisterMimeImageToPdf(imageURL)
 
-		assertMessage(t, core.GetError(), "RegisterMimeImageToPdf", imageURL.String(), `"text/html; charset=utf-8"`)
+		assertImageNotRegistered(t, core, name, imageURL, ImageNotSupported, fmt.Sprintf("larger than %d bytes", size-1))
 	})
+}
+
+func TestRegisterMimeImageToPdf_supportedContentTypesRegisterTheImage(t *testing.T) {
+	const width, height = 4, 3
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	var pngData, jpegData, gifData bytes.Buffer
+	if err := png.Encode(&pngData, img); err != nil {
+		t.Fatalf("encode PNG: %v", err)
+	}
+	if err := jpeg.Encode(&jpegData, img, nil); err != nil {
+		t.Fatalf("encode JPEG: %v", err)
+	}
+	if err := gif.Encode(&gifData, img, nil); err != nil {
+		t.Fatalf("encode GIF: %v", err)
+	}
+
+	tests := []struct {
+		contentType string
+		body        []byte
+	}{
+		{contentType: "image/png", body: pngData.Bytes()},
+		{contentType: "IMAGE/PNG", body: pngData.Bytes()},
+		{contentType: "image/png; charset=binary", body: pngData.Bytes()},
+		{contentType: "image/jpeg", body: jpegData.Bytes()},
+		{contentType: "image/jpg", body: jpegData.Bytes()},
+		{contentType: "Image/JPEG; quality=high", body: jpegData.Bytes()},
+		{contentType: "image/gif", body: gifData.Bytes()},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.contentType, func(t *testing.T) {
+			imageURL := imageServer(t, serving(http.StatusOK, tt.contentType, tt.body))
+			core := testGenerator(t)
+
+			name := core.RegisterMimeImageToPdf(imageURL)
+
+			if err := core.GetError(); err != nil {
+				t.Fatalf("RegisterMimeImageToPdf() error = %v", err)
+			}
+			if name != imageURL.String() || !core.ImageIsRegistered(name) {
+				t.Fatalf("RegisterMimeImageToPdf() = %q, registered %t, want %q registered", name, core.ImageIsRegistered(name), imageURL)
+			}
+			// the library reads an image without resolution information at 72 dpi: one pixel is one pt
+			w, h := core.GetRegisteredImageExtent(name)
+			assertNear(t, "image width in mm", w, width*mmPerPt, 1e-9)
+			assertNear(t, "image height in mm", h, height*mmPerPt, 1e-9)
+		})
+	}
+}
+
+// closeTrackingBody serves its reader and records whether it was closed.
+type closeTrackingBody struct {
+	io.Reader
+	closed *atomic.Bool
+}
+
+func (b closeTrackingBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+// roundTripFunc is an http.RoundTripper that answers every request with its function.
+type roundTripFunc func(request *http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+func TestRegisterMimeImageToPdf_closesTheResponseBodyOnEveryPath(t *testing.T) {
+	validPNG := pngImage(t, 2, 2)
+	tests := []struct {
+		name        string
+		status      int
+		contentType string
+		body        []byte
+		maxBytes    int64
+	}{
+		{name: "registered image", status: http.StatusOK, contentType: "image/png", body: validPNG, maxBytes: 1 << 20},
+		{name: "status 404", status: http.StatusNotFound, contentType: "image/png", body: validPNG, maxBytes: 1 << 20},
+		{name: "unsupported Content-Type", status: http.StatusOK, contentType: "text/html", body: []byte("<html></html>"), maxBytes: 1 << 20},
+		{name: "image over the size limit", status: http.StatusOK, contentType: "image/png", body: validPNG, maxBytes: 4},
+		{name: "data that is no image", status: http.StatusOK, contentType: "image/png", body: []byte("no image"), maxBytes: 1 << 20},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setLogoLimits(t, config.Logo.DownloadTimeout, tt.maxBytes)
+			var closed atomic.Bool
+			previous := http.DefaultTransport
+			http.DefaultTransport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tt.status,
+					Status:     http.StatusText(tt.status),
+					Header:     http.Header{"Content-Type": {tt.contentType}},
+					Body:       closeTrackingBody{Reader: bytes.NewReader(tt.body), closed: &closed},
+					Request:    request,
+				}, nil
+			})
+			t.Cleanup(func() { http.DefaultTransport = previous })
+			imageURL, _ := url.Parse("https://cdn.example.com/logo.png")
+			core := testGenerator(t)
+
+			core.RegisterMimeImageToPdf(imageURL)
+
+			if !closed.Load() {
+				t.Errorf("the response body was not closed")
+			}
+		})
+	}
+}
+
+func TestRegisterMimeImageToPdf_withoutStrictErrorHandlingDownloadsNothingOnceAnErrorIsSet(t *testing.T) {
+	var downloads atomic.Int32
+	imageURL := imageServer(t, func(w http.ResponseWriter, r *http.Request) {
+		downloads.Add(1)
+		serving(http.StatusOK, "image/png", pngImage(t, 2, 2))(w, r)
+	})
+	core := testGenerator(t)
+	earlier := errors.New("earlier error")
+	core.SetError(earlier)
+
+	name := core.RegisterMimeImageToPdf(imageURL)
+
+	if got := downloads.Load(); got != 0 {
+		t.Errorf("image downloaded %d times, want 0", got)
+	}
+	if name != "" || core.ImageIsRegistered(imageURL.String()) {
+		t.Errorf("RegisterMimeImageToPdf() = %q, registered %t, want nothing registered", name, core.ImageIsRegistered(imageURL.String()))
+	}
+	if err := core.GetError(); err != earlier {
+		t.Errorf("error = %v, want the earlier error", err)
+	}
+}
+
+func TestGetRegisteredImageExtent_imageThatIsNotRegisteredIsAnErrorNamingIt(t *testing.T) {
+	core := testGenerator(t)
+
+	w, h := core.GetRegisteredImageExtent("https://cdn.example.com/logo.png")
+
+	if w != 0 || h != 0 {
+		t.Errorf("GetRegisteredImageExtent() = %g, %g, want 0, 0", w, h)
+	}
+	assertMessage(t, core.GetError(), "GetRegisteredImageExtent", "https://cdn.example.com/logo.png", "not registered")
+}
+
+func TestPlaceRegisteredImageOnPage_scaleThatIsNoPositiveNumberIsAnErrorNamingIt(t *testing.T) {
+	for _, scale := range []float64{0, -0.5, -1, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		t.Run(fmt.Sprint(scale), func(t *testing.T) {
+			core := testGenerator(t)
+			name := registeredTestImage(t, core)
+
+			core.PlaceRegisteredImageOnPage(name, "L", scale)
+
+			assertMessage(t, core.GetError(), "PlaceRegisteredImageOnPage", "scale", fmt.Sprintf("got %g", scale), name)
+		})
+	}
 }
 
 // registeredTestImage registers a 2 x 2 pixel PNG, served for the duration of the test, in core and returns its name.

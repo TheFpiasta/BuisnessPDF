@@ -22,29 +22,43 @@ func FullAddressesAndInfoPart(pdfGen *generator.PDFGenerator, senderInfo FullAdd
 	MetaInfo(pdfGen, data)
 }
 
-func MimeImageHeader(pdfGen *generator.PDFGenerator, strUrl string) {
-	urlStruct, err := url.Parse(strUrl)
+// RegisterLogo downloads and registers the logo at logoURL once, before the first page, and returns its image name for
+// MimeImageHeader. A URL that cannot be parsed or a logo that cannot be registered sets an error and returns "".
+func RegisterLogo(pdfGen *generator.PDFGenerator, logoURL string) (imageName string) {
+	urlStruct, err := url.Parse(logoURL)
 	if err != nil {
-		pdfGen.SetError(fmt.Errorf("MimeImageHeader: parse logo URL: %w", err))
-		return
+		pdfGen.SetError(fmt.Errorf("RegisterLogo: parse logo URL: %w", err))
+		return ""
 	}
+
+	return pdfGen.RegisterMimeImageToPdf(urlStruct)
+}
+
+// MimeImageHeader places the logo registered as imageName (see RegisterLogo) right-aligned in the DIN 5008 letterhead:
+// as large as fits the letterhead box (at most 22 mm high and 190 mm wide, 5 mm below the page top and 10 mm from both
+// page edges), then scaled by logoScale. logoScale must be from 0 to 1; 0 means 1, the full size.
+// Without a registered logo or with logoScale outside 0 to 1 it sets an error and places nothing.
+func MimeImageHeader(pdfGen *generator.PDFGenerator, imageName string, logoScale float64) {
 	const marginRight = Width - MetaInfoStopX
 	const marginTop = 5.
 
 	const startX = HeaderStopX - marginRight
 	const startY = HeaderStartY + marginTop
 	const maxImageHeight = HeaderStopY - marginTop
+	const maxImageWidth = startX - (HeaderStartX + marginRight)
 
-	pdfGen.SetUnsafeCursor(startX, startY)
-
-	if !pdfGen.ImageIsRegistered(urlStruct.String()) {
-		pdfGen.RegisterMimeImageToPdf(urlStruct)
+	if !(logoScale >= 0 && logoScale <= 1) {
+		pdfGen.SetError(fmt.Errorf("MimeImageHeader: logoScale must be from 0 to 1, got %g (logo %s)", logoScale, imageName))
+		return
+	}
+	if logoScale == 0 {
+		logoScale = 1
 	}
 
-	_, imgHeight := pdfGen.GetRegisteredImageExtent(urlStruct.String())
-
-	scale := maxImageHeight / imgHeight
-	pdfGen.PlaceRegisteredImageOnPage(urlStruct.String(), "R", scale)
+	imgWidth, imgHeight := pdfGen.GetRegisteredImageExtent(imageName)
+	pdfGen.SetUnsafeCursor(startX, startY)
+	scale := min(maxImageHeight/imgHeight, maxImageWidth/imgWidth) * logoScale
+	pdfGen.PlaceRegisteredImageOnPage(imageName, "R", scale)
 }
 
 // MetaInfo prints data as the DIN 5008 info block, one row per entry: the name at the block's left edge, the value right of the

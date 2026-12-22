@@ -9,11 +9,10 @@ import (
 // PDFGenerator is a light-way PDF document generator witch simplify and enhanced [codeberg.org/go-pdf/fpdf].
 // The implemented methods focused primary on creating easy clean invoices or B2B letters.
 type PDFGenerator struct {
-	pdf                  *fpdf.Fpdf
-	data                 MetaData
-	strictErrorHandling  bool
-	logger               *zerolog.Logger
-	registeredImageTypes map[string]string
+	pdf                 *fpdf.Fpdf
+	data                MetaData
+	strictErrorHandling bool
+	logger              *zerolog.Logger
 }
 
 // MetaData sums all necessary inputs for NewPDFGenerator().

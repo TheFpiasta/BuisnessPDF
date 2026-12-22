@@ -2,8 +2,9 @@ package generator
 
 import (
 	"SimpleInvoice/config"
+	"bytes"
 	"fmt"
-	"net/http"
+	"math"
 	"net/url"
 	"strings"
 
@@ -71,11 +72,10 @@ func NewPDFGenerator(data MetaData, strictErrorHandling bool, logger *zerolog.Lo
 	}
 
 	return &PDFGenerator{
-		pdf:                  pdf,
-		data:                 data,
-		strictErrorHandling:  strictErrorHandling,
-		logger:               logger,
-		registeredImageTypes: map[string]string{},
+		pdf:                 pdf,
+		data:                data,
+		strictErrorHandling: strictErrorHandling,
+		logger:              logger,
 	}, nil
 }
 
@@ -518,45 +518,34 @@ func (core *PDFGenerator) checkInPage(function string, coordinate string, value 
 	return true
 }
 
-// RegisterMimeImageToPdf downloade a JPEG, PNG or GIF image (from mostly a Content Delivery Network (CDN)) URL
-// and puts it in the current page.
-// The image will be registered in the PDF but not place on a page!
-// Use PlaceRegisteredImageOnPage to place the image on a page.
+// RegisterMimeImageToPdf downloads a JPEG, PNG or GIF image (from mostly a Content Delivery Network (CDN)) URL
+// and registers it in the PDF, but does not place it on a page. Use PlaceRegisteredImageOnPage to place the image on a page.
+// The download takes at most config.Logo.DownloadTimeout and config.Logo.MaxBytes bytes.
 //
 // cdnUrl specifies a parsed (CDN) URL.
 //
-// return imageNameStr, the image identifier for placing the image on a pdf page.
+// return imageNameStr, the image identifier for placing the image on a pdf page, or "" when the image is not registered.
+// An image that cannot be downloaded or read sets an *ImageError. Once an error is set, the PDF library registers no image,
+// so nothing is downloaded.
 func (core *PDFGenerator) RegisterMimeImageToPdf(cdnUrl *url.URL) (imageNameStr string) {
-	if core.skipOnError() {
-		return
-	}
-
-	var rsp *http.Response
-
-	rsp, err := http.Get(cdnUrl.String())
-	if err != nil {
-		core.pdf.SetError(fmt.Errorf("RegisterMimeImageToPdf: download image: %w", err))
-		return
-	}
-
-	imageNameStr = cdnUrl.String()
-
-	contentType := rsp.Header["Content-Type"][0]
-	// not the PDF library's ImageTypeFromMime: it sets its own error first, which would hide the error below naming the image
-	imageType := map[string]string{"image/png": "png", "image/jpg": "jpg", "image/jpeg": "jpg", "image/gif": "gif"}[contentType]
-
-	switch imageType {
-	case "jpg":
-	case "png":
-	case "gif":
-		break
-	default:
-		core.pdf.SetError(fmt.Errorf("RegisterMimeImageToPdf: image %s has unsupported Content-Type %q, supported are image/jpeg, image/png and image/gif", imageNameStr, contentType))
+	if core.pdf.Err() {
 		return ""
 	}
 
-	core.pdf.RegisterImageReader(cdnUrl.String(), imageType, rsp.Body)
-	core.registeredImageTypes[imageNameStr] = imageType
+	imageNameStr = cdnUrl.String()
+	imageType, data, err := downloadImage(imageNameStr)
+	if err != nil {
+		core.pdf.SetError(fmt.Errorf("RegisterMimeImageToPdf: %w", err))
+		return ""
+	}
+
+	core.pdf.RegisterImageReader(imageNameStr, imageType, bytes.NewReader(data))
+	if readError := core.pdf.Error(); readError != nil {
+		// the PDF library sets its own error for data it cannot read; it is replaced by the ImageError naming the image
+		core.pdf.ClearError()
+		core.pdf.SetError(fmt.Errorf("RegisterMimeImageToPdf: %w", &ImageError{URL: imageNameStr, Reason: ImageNotSupported, Err: readError}))
+		return ""
+	}
 
 	return imageNameStr
 }
@@ -567,7 +556,7 @@ func (core *PDFGenerator) RegisterMimeImageToPdf(cdnUrl *url.URL) (imageNameStr 
 // imageNameStr specifies the registered image identifier.
 //
 // scale specifies the scaling factor into which the image is drawn.
-// The value must be grater then 0. Use scaling of 1 for no scaling.
+// The value must be a finite number greater than 0. Use scaling of 1 for no scaling.
 // E.g. a value of 0.5 means draw the image in half the size of the original
 // and a value of 3 means draw the image in the triple size of the original.
 //
@@ -582,12 +571,12 @@ func (core *PDFGenerator) PlaceRegisteredImageOnPage(imageNameStr string, alignS
 	}
 
 	// --> validate inputs
-	if scale == 0 {
-		core.pdf.SetError(fmt.Errorf("PlaceRegisteredImageOnPage: scale must not be 0 (image %s)", imageNameStr))
+	if !(scale > 0) || math.IsInf(scale, 1) {
+		core.pdf.SetError(fmt.Errorf("PlaceRegisteredImageOnPage: scale must be a finite number greater than 0, got %g (image %s)", scale, imageNameStr))
 		return
 	}
 
-	if t := core.registeredImageTypes[imageNameStr]; t == "" {
+	if !core.ImageIsRegistered(imageNameStr) {
 		core.pdf.SetError(fmt.Errorf("PlaceRegisteredImageOnPage: image %s is not registered", imageNameStr))
 		return
 	}
@@ -597,17 +586,15 @@ func (core *PDFGenerator) PlaceRegisteredImageOnPage(imageNameStr string, alignS
 	}
 	// <--
 
-	imageInfoType := core.pdf.GetImageInfo(imageNameStr)
 	posX, posY := core.GetCursor()
-	imgWd, imgHt := imageInfoType.Extent()
+	imgWd, imgHt := core.pdf.GetImageInfo(imageNameStr).Extent()
 	imgWd, imgHt = imgWd*scale, imgHt*scale
 	posX -= imgWd * horizontalAlignShares[alignStr]
 
 	if core.pdf.Ok() {
-		core.pdf.Image(imageNameStr, posX, posY, imgWd, imgHt, false, core.registeredImageTypes[imageNameStr], 0, "")
+		// the image is registered, so the library takes its type from the registration
+		core.pdf.Image(imageNameStr, posX, posY, imgWd, imgHt, false, "", 0, "")
 	}
-
-	return
 }
 
 // PrintTableHeader print a generic and clean styled table header.

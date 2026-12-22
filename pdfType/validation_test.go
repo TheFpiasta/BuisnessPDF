@@ -2,10 +2,12 @@ package pdfType
 
 import (
 	"encoding/json"
-	"github.com/rs/zerolog"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/rs/zerolog"
 )
 
 func loadExample[T any](t *testing.T, path string) T {
@@ -80,6 +82,8 @@ func TestInvoice_validateData(t *testing.T) {
 		{name: "item with negative quantity", change: func(d *invoiceRequestData) { d.InvoiceBody.InvoicedItems[0].Quantity = -1.5 }, wantMessage: "invoiceBody.invoicedItems[0].quantity must be greater than 0, got -1.5"},
 		{name: "item with tax rate 101", change: func(d *invoiceRequestData) { d.InvoiceBody.InvoicedItems[1].TaxRate = 101 }, wantMessage: "invoiceBody.invoicedItems[1].taxRate must be between 0 and 100, got 101"},
 		{name: "item with negative tax rate", change: func(d *invoiceRequestData) { d.InvoiceBody.InvoicedItems[0].TaxRate = -1 }, wantMessage: "invoiceBody.invoicedItems[0].taxRate must be between 0 and 100, got -1"},
+		{name: "logo URL with an IP address", change: func(d *invoiceRequestData) { d.SenderInfo.MimeLogoUrl = "http://169.254.169.254/logo.png" }, wantMessage: wantLogoURLRule},
+		{name: "logo scale above 1", change: func(d *invoiceRequestData) { d.SenderInfo.MimeLogoScale = 1.5 }, wantMessage: "senderInfo.mimeLogoScale must be from 0 to 1, got 1.5"},
 	}
 
 	for _, tt := range tests {
@@ -111,6 +115,8 @@ func TestDeliveryNode_validateData(t *testing.T) {
 		{name: "no items", change: func(d *deliveryNodeRequestData) { d.DeliveryItems = nil }, wantMessage: "deliveryItems must contain at least one item"},
 		{name: "item without description", change: func(d *deliveryNodeRequestData) { d.DeliveryItems[1].Description = "" }, wantMessage: "deliveryItems[1].description must not be empty"},
 		{name: "item with quantity 0", change: func(d *deliveryNodeRequestData) { d.DeliveryItems[0].Quantity = 0 }, wantMessage: "deliveryItems[0].quantity must be greater than 0, got 0"},
+		{name: "logo URL without a domain name", change: func(d *deliveryNodeRequestData) { d.SenderInfo.MimeLogoUrl = "http://localhost/logo.png" }, wantMessage: wantLogoURLRule},
+		{name: "negative logo scale", change: func(d *deliveryNodeRequestData) { d.SenderInfo.MimeLogoScale = -0.5 }, wantMessage: "senderInfo.mimeLogoScale must be from 0 to 1, got -0.5"},
 	}
 
 	for _, tt := range tests {
@@ -121,6 +127,97 @@ func TestDeliveryNode_validateData(t *testing.T) {
 			tt.change(&deliveryNote.data)
 
 			assertValidation(t, deliveryNote.validateData(), tt.wantMessage)
+		})
+	}
+}
+
+// wantLogoURLRule is the rule a logo URL that is no public URL with a domain name breaks.
+const wantLogoURLRule = "senderInfo.mimeLogoUrl must be a public URL with a domain name, like https://example.com/logo.png"
+
+func TestValidateLogo_acceptsOnlyAPublicURLWithADomainName(t *testing.T) {
+	valid := []string{
+		"", // no logo
+		"https://vla.com/logo.png",
+		"http://cdn.example.com/a/b/logo.png?size=large#top",
+		"https://cdn.example.com:8443/logo.png",
+		"https://my-cdn.example.co.uk/logo.png",
+		"HTTPS://CDN.EXAMPLE.COM/logo.png",
+		"https://müller.de/logo.png",
+		"https://xn--mller-kva.de/logo.png",
+		"https://cdn1.example.com/logo.png",
+	}
+	invalid := []string{
+		"http://127.0.0.1/logo.png",
+		"http://169.254.169.254/latest/meta-data",
+		"http://10.0.0.1:8080/logo.png",
+		"http://[::1]/logo.png",
+		"http://[::ffff:127.0.0.1]/logo.png",
+		"http://[fe80::1%25eth0]/logo.png",
+		"http://localhost/logo.png",
+		"http://localhost:10000/logo.png",
+		"http://2130706433/logo.png",
+		"http://127.1/logo.png",
+		"http://0x7f.1/logo.png",
+		"ftp://cdn.example.com/logo.png",
+		"file:///etc/passwd",
+		"gopher://cdn.example.com/logo.png",
+		"javascript:alert(1)",
+		"mailto:logo@example.com",
+		"https:cdn.example.com/logo.png",
+		"//cdn.example.com/logo.png",
+		"cdn.example.com/logo.png",
+		"/logo.png",
+		"https://user:secret@cdn.example.com/logo.png",
+		"https://@cdn.example.com/logo.png",
+		"https:///logo.png",
+		"https://-cdn.example.com/logo.png",
+		"https://cdn-.example.com/logo.png",
+		"https://cdn..example.com/logo.png",
+		"https://.example.com/logo.png",
+		"https://cdn.example.com./logo.png",
+		"https://cdn_logo.example.com/logo.png",
+		"https://cdn example.com/logo.png",
+		"https://" + strings.Repeat("a", 64) + ".example.com/logo.png",
+		" https://cdn.example.com/logo.png",
+		"http://[::1",
+		"https://cdn.example.com:port/logo.png",
+		"https://cdn.example.com:0/logo.png",
+		"https://cdn.example.com:99999/logo.png",
+	}
+
+	for _, logoURL := range valid {
+		t.Run("valid "+logoURL, func(t *testing.T) {
+			if err := validateLogo(SenderInfo{MimeLogoUrl: logoURL}); err != nil {
+				t.Errorf("validateLogo(%q) error = %v, want none", logoURL, err)
+			}
+		})
+	}
+	for _, logoURL := range invalid {
+		t.Run("invalid "+logoURL, func(t *testing.T) {
+			err := validateLogo(SenderInfo{MimeLogoUrl: logoURL})
+
+			if err == nil || err.Error() != wantLogoURLRule {
+				t.Errorf("validateLogo(%q) error = %v, want %q", logoURL, err, wantLogoURLRule)
+			}
+		})
+	}
+}
+
+func TestValidateLogo_logoScaleMustBeFromZeroToOne(t *testing.T) {
+	for _, logoScale := range []float64{0, 0.01, 0.5, 1} {
+		t.Run(fmt.Sprint(logoScale), func(t *testing.T) {
+			if err := validateLogo(SenderInfo{MimeLogoUrl: "https://vla.com/logo.png", MimeLogoScale: logoScale}); err != nil {
+				t.Errorf("validateLogo() with logo scale %g error = %v, want none", logoScale, err)
+			}
+		})
+	}
+	for _, logoScale := range []float64{-0.01, -1, 1.01, 2} {
+		t.Run(fmt.Sprint(logoScale), func(t *testing.T) {
+			err := validateLogo(SenderInfo{MimeLogoUrl: "https://vla.com/logo.png", MimeLogoScale: logoScale})
+
+			if want := fmt.Sprintf("senderInfo.mimeLogoScale must be from 0 to 1, got %g", logoScale); err == nil || err.Error() != want {
+				t.Errorf("validateLogo() with logo scale %g error = %v, want %q", logoScale, err, want)
+			}
 		})
 	}
 }

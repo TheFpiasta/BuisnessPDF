@@ -18,6 +18,7 @@ type DeliveryNode struct {
 	logger       *zerolog.Logger
 	pdfGen       *generator.PDFGenerator
 	footerStartY float64
+	logoName     string // the image name of the registered logo, empty without one
 }
 
 type deliveryNodeRequestData struct {
@@ -66,6 +67,9 @@ func (d *DeliveryNode) validateData() (err error) {
 		return err
 	}
 	if err := validateAddress("receiverAddress", d.data.ReceiverAddress); err != nil {
+		return err
+	}
+	if err := validateLogo(d.data.SenderInfo); err != nil {
 		return err
 	}
 
@@ -125,6 +129,9 @@ func (d *DeliveryNode) GeneratePDF() (*fpdf.Fpdf, error) {
 	}
 
 	d.pdfGen = pdfGen
+	if d.data.SenderInfo.MimeLogoUrl != "" {
+		d.logoName = din5008a.RegisterLogo(d.pdfGen, d.data.SenderInfo.MimeLogoUrl)
+	}
 	d.pdfGen.NewPage()
 
 	d.doGeneratePdf()
@@ -317,7 +324,7 @@ func (d *DeliveryNode) printFooterContent(maxFooterHeight float64) (footerStartY
 }
 
 func (d *DeliveryNode) printHeader() {
-	if d.data.SenderInfo.MimeLogoUrl != "" {
-		din5008a.MimeImageHeader(d.pdfGen, d.data.SenderInfo.MimeLogoUrl)
+	if d.logoName != "" {
+		din5008a.MimeImageHeader(d.pdfGen, d.logoName, d.data.SenderInfo.MimeLogoScale)
 	}
 }

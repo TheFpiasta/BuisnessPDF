@@ -30,6 +30,11 @@ var Pdf = pdf{
 	ContentTextSize:   10,
 }
 
+var Logo = logo{
+	DownloadTimeout: 10 * time.Second,
+	MaxBytes:        5 << 20,
+}
+
 var Logging = logging{
 	Level:     0,
 	Directory: "",
